@@ -105,7 +105,8 @@ class SimRobot:
             mid = self.yaw + angular * STEP_S / 2
             nx = self.x + linear * math.cos(mid) * STEP_S
             ny = self.y + linear * math.sin(mid) * STEP_S
-            if linear and min(_segment_distance(nx, ny, *w) for w in self.world.walls) < ROBOT_RADIUS_M:
+            clearance = min((_segment_distance(nx, ny, *w) for w in self.world.walls), default=math.inf)
+            if linear and clearance < ROBOT_RADIUS_M:
                 return False
             self.x, self.y = nx, ny
             self.yaw = wrap(self.yaw + angular * STEP_S)

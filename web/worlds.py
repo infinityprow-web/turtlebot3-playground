@@ -1,9 +1,14 @@
-"""The worlds a visitor can pick. Walls are (x1, y1, x2, y2) segments in meters."""
+"""The worlds a visitor can pick, matching the official TurtleBot3 simulation worlds.
+
+House walls come from web/data/turtlebot3_house.json, produced by web/scripts/extract_house.py from the official
+model (Apache-2.0, ROBOTIS TurtleBot3 simulations). The Empty world has no walls, as in the official empty_world.
+Walls are (x1, y1, x2, y2) segments in meters. Robots spawn at the official launch-file positions.
+"""
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
-
-def _rect(x1, y1, x2, y2):
-    return [(x1, y1, x2, y1), (x2, y1, x2, y2), (x2, y2, x1, y2), (x1, y2, x1, y1)]
+DATA_DIR = Path(__file__).resolve().parent / "data"
 
 
 @dataclass(frozen=True)
@@ -12,27 +17,25 @@ class World:
     label: str
     walls: tuple
     start: tuple  # (x, y, yaw) where the robot begins
+    view: tuple   # (xmin, ymin, xmax, ymax) shown when the world has no walls
 
     @property
     def bounds(self):
+        if not self.walls:
+            return list(self.view)
         xs = [v for w in self.walls for v in (w[0], w[2])]
         ys = [v for w in self.walls for v in (w[1], w[3])]
         return [min(xs), min(ys), max(xs), max(ys)]
 
 
-HOUSE_WALLS = tuple(
-    _rect(0, 0, 8, 6)                  # outside walls
-    + [(4, 0, 4, 2.4), (4, 3.6, 4, 6)]  # divider with a door between y 2.4 and 3.6
-    + [(4, 3, 6.5, 3)]                 # wall splitting the right side, with a gap at the east end
-    + _rect(1.0, 1.0, 2.0, 2.0)        # table
-    + _rect(2.5, 4.5, 3.8, 5.3)        # sofa
-    + _rect(6.0, 4.4, 7.4, 5.2)        # bed
-)
+HOUSE_WALLS = tuple(tuple(w) for w in json.loads((DATA_DIR / "turtlebot3_house.json").read_text())["walls"])
 
 WORLDS = {
     w.id: w
     for w in (
-        World("house", "House", HOUSE_WALLS, (0.8, 4.2, 0.0)),
-        World("empty", "Empty world", tuple(_rect(-4, -4, 4, 4)), (0.0, 0.0, 0.0)),
+        # Spawn position from turtlebot3_house.launch.py (x_pose -2.0, y_pose -0.5).
+        World("house", "House", HOUSE_WALLS, (-2.0, -0.5, 0.0), (-4.0, -4.0, 4.0, 4.0)),
+        # Spawn position from empty_world.launch.py (x_pose 0.0, y_pose 0.0). No walls.
+        World("empty", "Empty world", (), (0.0, 0.0, 0.0), (-4.0, -4.0, 4.0, 4.0)),
     )
 }

@@ -9,7 +9,7 @@ real robot.
 
 ## What you can do in the page
 
-- **Pick a world.** House (rooms, a door, and furniture) or Empty world. Switching resets the robot and the chat.
+- **Pick a world.** The official TurtleBot3 House (walls from the official model) or the official Empty world (no walls). Switching resets the robot and the chat.
 - **Chat with Claude.** Ask it to move, turn, scan, or stop the robot, for example:
   - "move forward 1 meter"
   - "turn to face the wall"
@@ -61,9 +61,17 @@ The model is set by `MODEL` in `app.py`. Each reply is capped at 1024 tokens.
 - `tools.py`: the tool definitions Claude sees, and the code that runs them. Names and descriptions match
   `claude_turtlebot3/server.py`.
 - `prompt.py`: the system prompt. It is based on `claude_turtlebot3/claude_client.py`, written for beginners.
-- `worlds.py`: the walls and start pose for each world. Add a world here and in the page's drop-down.
+- `worlds.py`: the worlds, with their start poses (the official launch-file spawn positions). Add a world here and in the page's drop-down.
+- `data/turtlebot3_house.json`: the House walls, extracted from the official model.
+- `scripts/extract_house.py`: regenerates that JSON. Run it with the path to `turtlebot3_house/model.sdf`.
 - `static/`: the page (`index.html`, `app.js`, `style.css`). No build step.
 - `tests/test_sim.py`: tests for the simulator and tools.
+
+## Credits
+
+The worlds come from the TurtleBot3 simulations by ROBOTIS, [turtlebot3_simulations](https://github.com/ROBOTIS-GIT/turtlebot3_simulations),
+licensed under Apache-2.0. The House walls are extracted from the official `turtlebot3_house` model. Like the official
+model, the furniture has no collision, so the simulated robot passes through it.
 
 ## Limits and known gaps
 

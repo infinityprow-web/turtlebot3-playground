@@ -12,7 +12,8 @@ from web.worlds import WORLDS, World  # noqa: E402
 
 def robot_with_wall_at(x_wall):
     """A robot at the origin facing +x, with one wall across its path at x = x_wall."""
-    world = World(id="test", label="test", walls=((x_wall, -2.0, x_wall, 2.0),), start=(0.0, 0.0, 0.0))
+    world = World(id="test", label="test", walls=((x_wall, -2.0, x_wall, 2.0),), start=(0.0, 0.0, 0.0),
+                  view=(-4.0, -4.0, 4.0, 4.0))
     return SimRobot(world, realtime=False)
 
 
@@ -91,6 +92,41 @@ def test_blocked_move_marks_blocked_cell():
     robot.move(5.0, 1)
     robot._mark_blocked(0.3, behind=False)  # same call the move makes on an obstacle
     assert robot.memory()["blocked_m"]
+
+
+def _distance_to_segment(px, py, seg):
+    x1, y1, x2, y2 = seg
+    ex, ey = x2 - x1, y2 - y1
+    s = max(0.0, min(1.0, ((px - x1) * ex + (py - y1) * ey) / (ex * ex + ey * ey)))
+    return math.hypot(px - (x1 + s * ex), py - (y1 + s * ey))
+
+
+def test_house_is_the_official_layout():
+    house = WORLDS["house"]
+    assert len(house.walls) == 216  # 54 box collisions, four edges each
+    expected = [-7.575, -5.35, 7.5775, 5.35]
+    assert all(abs(a - b) < 0.01 for a, b in zip(house.bounds, expected))
+
+
+def test_spawn_points_are_clear_of_walls():
+    from web.sim import ROBOT_RADIUS_M
+    for world in WORLDS.values():
+        x, y, _ = world.start
+        clearance = min((_distance_to_segment(x, y, w) for w in world.walls), default=math.inf)
+        assert clearance > ROBOT_RADIUS_M, world.id
+
+
+def test_empty_world_has_no_walls_and_lidar_sees_nothing():
+    robot = SimRobot(WORLDS["empty"], realtime=False)
+    assert WORLDS["empty"].walls == ()
+    assert all(r is None for r in robot.sector_ranges(0.0))
+    text, is_error = call_tool(robot, "set_linear_velocity", {"velocity": 0.2, "duration": 1.0})
+    assert not is_error and "drove for" in text  # nothing to hit, so it drives the full time
+
+
+def test_house_lidar_sees_real_walls():
+    robot = SimRobot(WORLDS["house"], realtime=False)
+    assert any(r is not None for r in robot.sector_ranges(0.0))
 
 
 def test_unknown_tool_is_an_error():

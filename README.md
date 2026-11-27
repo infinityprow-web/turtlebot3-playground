@@ -32,3 +32,9 @@ Anthropic console.
 ## More
 
 [web/README.md](web/README.md) covers the settings, how the simulator works, the file layout, and known limits.
+
+## Credits
+
+The House and Empty worlds are the official TurtleBot3 simulation worlds from
+[ROBOTIS turtlebot3_simulations](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under Apache-2.0.
+The House walls are extracted from the official model.

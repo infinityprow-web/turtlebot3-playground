@@ -118,8 +118,9 @@
   function updatePose() {
     if (!state) return;
     const p = state.pose;
+    const noWalls = state.walls.length === 0 ? " · No walls in this world" : "";
     pose.textContent =
-      `Position: x ${p.x.toFixed(2)} m, y ${p.y.toFixed(2)} m · Heading: ${p.heading_rad.toFixed(2)} rad`;
+      `Position: x ${p.x.toFixed(2)} m, y ${p.y.toFixed(2)} m · Heading: ${p.heading_rad.toFixed(2)} rad${noWalls}`;
   }
 
   async function poll() {
