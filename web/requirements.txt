@@ -2,4 +2,7 @@ anthropic
 starlette
 uvicorn
 python-dotenv
+psycopg[binary]
+stripe
+httpx
 pytest

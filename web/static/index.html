@@ -18,21 +18,39 @@
       </label>
       <button id="stop" type="button">Stop</button>
     </div>
+    <div id="account" class="account"></div>
   </header>
 
   <main>
     <section class="sim">
       <canvas id="map" width="800" height="600" aria-label="Simulated world"></canvas>
       <p id="pose" class="readout">Loading…</p>
-      <p class="hint">Try: “move forward 1 meter”, “go in a circle”, “scan around you”.</p>
+      <p class="hint">Try: “move forward 1 meter”, “go in a circle”, “how does the robot know where it is?”</p>
     </section>
 
     <section class="chat" aria-label="Chat with Claude">
+      <div id="signin" class="card" hidden>
+        <h2>Sign in to chat</h2>
+        <p class="muted">Enter your email and we will send a one-time sign-in link. No password needed.</p>
+        <form id="signin-form">
+          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
+          <button type="submit">Email me a link</button>
+        </form>
+        <p id="signin-note" class="notice" hidden></p>
+      </div>
+
+      <div id="paywall" class="card" hidden>
+        <h2>Free messages used up</h2>
+        <p id="paywall-text" class="muted"></p>
+        <button id="subscribe" type="button">Subscribe for unlimited chat</button>
+      </div>
+
       <div id="log" class="log"></div>
       <form id="form">
         <input id="input" type="text" autocomplete="off" placeholder="Tell the robot what to do" maxlength="2000">
         <button id="send" type="submit">Send</button>
       </form>
+      <p id="meter" class="meter" hidden></p>
       <p id="notice" class="notice" hidden></p>
     </section>
   </main>

@@ -135,3 +135,15 @@ canvas {
 #input { flex: 1; min-width: 0; }
 
 .notice { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+
+.account { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+.account button { font-size: 14px; padding: 4px 10px; }
+.badge { background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 10px; font-size: 13px; }
+.card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+.card h2 { font-size: 17px; margin: 0 0 4px; }
+.card p { margin: 4px 0 10px; }
+.card form { display: flex; gap: 8px; flex-wrap: wrap; }
+.card input { flex: 1; min-width: 200px; }
+.muted { color: var(--muted); }
+.meter { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+[hidden] { display: none !important; }

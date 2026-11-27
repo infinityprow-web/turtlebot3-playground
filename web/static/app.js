@@ -9,6 +9,15 @@
   const worldSelect = document.getElementById("world");
   const stopButton = document.getElementById("stop");
   const notice = document.getElementById("notice");
+  const account = document.getElementById("account");
+  const signin = document.getElementById("signin");
+  const signinForm = document.getElementById("signin-form");
+  const emailInput = document.getElementById("email");
+  const signinNote = document.getElementById("signin-note");
+  const paywall = document.getElementById("paywall");
+  const paywallText = document.getElementById("paywall-text");
+  const subscribe = document.getElementById("subscribe");
+  const meter = document.getElementById("meter");
 
   const ROBOT_RADIUS = 0.105;
   const LIDAR_RANGE = 3.5;
@@ -19,27 +28,12 @@
       trail: s.getPropertyValue("--trail").trim(),
       beam: s.getPropertyValue("--beam").trim(),
       robot: s.getPropertyValue("--robot").trim(),
-      muted: s.getPropertyValue("--muted").trim(),
     };
   };
 
   let state = null;
-  let view = null; // {scale, ox, oy} maps world meters to canvas pixels
-
-  function sessionId() {
-    try {
-      let id = localStorage.getItem("tb3-session");
-      if (!id) {
-        id = crypto.randomUUID();
-        localStorage.setItem("tb3-session", id);
-      }
-      return id;
-    } catch (_) {
-      // Private windows can block storage; a per-page id still works, it just resets on reload.
-      return sessionId.fallback ||= crypto.randomUUID();
-    }
-  }
-  const SESSION = sessionId();
+  let view = null; // {scale, ox, oy, key} maps world meters to canvas pixels
+  let me = { signed_in: false };
 
   function computeView(bounds) {
     const pad = 0.6;
@@ -62,7 +56,6 @@
       view = { ...computeView(state.bounds), key: state.world };
     }
 
-    // Trail
     if (state.trail.length > 1) {
       ctx.strokeStyle = c.trail;
       ctx.lineWidth = 2;
@@ -74,7 +67,6 @@
       ctx.stroke();
     }
 
-    // Lidar beams: a faint ray per beam, ending at the hit or at the lidar range
     const [rx, ry] = toPx(state.x, state.y);
     ctx.strokeStyle = c.beam;
     ctx.lineWidth = 1;
@@ -88,7 +80,6 @@
       ctx.stroke();
     }
 
-    // Walls
     ctx.strokeStyle = c.wall;
     ctx.lineWidth = 3;
     ctx.lineCap = "round";
@@ -101,7 +92,6 @@
       ctx.stroke();
     }
 
-    // Robot body and heading
     const radius = ROBOT_RADIUS * view.scale;
     ctx.fillStyle = c.robot;
     ctx.beginPath();
@@ -123,18 +113,9 @@
       `Position: x ${p.x.toFixed(2)} m, y ${p.y.toFixed(2)} m · Heading: ${p.heading_rad.toFixed(2)} rad${noWalls}`;
   }
 
-  async function poll() {
-    try {
-      const res = await fetch(`/api/state?session=${SESSION}`);
-      if (res.ok) {
-        state = await res.json();
-        if (worldSelect.value !== state.world) worldSelect.value = state.world;
-        updatePose();
-        draw();
-      }
-    } catch (_) {
-      pose.textContent = "Lost connection to the server. Retrying…";
-    }
+  function showNotice(text) {
+    notice.textContent = text;
+    notice.hidden = !text;
   }
 
   function addMessage(text, kind) {
@@ -146,9 +127,104 @@
     return el;
   }
 
-  function showNotice(text) {
-    notice.textContent = text;
-    notice.hidden = !text;
+  function formatTime(iso) {
+    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function renderAccount() {
+    if (!me.signed_in) {
+      account.innerHTML = "";
+      signin.hidden = false;
+      form.hidden = true;
+      meter.hidden = true;
+      paywall.hidden = true;
+      return;
+    }
+    account.innerHTML = "";
+    const who = document.createElement("span");
+    who.className = "muted";
+    who.textContent = me.email;
+    const out = document.createElement("button");
+    out.type = "button";
+    out.textContent = "Sign out";
+    out.addEventListener("click", signOut);
+    account.append(who, out);
+    if (me.paid) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = "Unlimited";
+      account.prepend(badge);
+      const manage = document.createElement("button");
+      manage.type = "button";
+      manage.textContent = "Manage subscription";
+      manage.dataset.manage = "1";
+      account.append(manage);
+    }
+    signin.hidden = true;
+    form.hidden = false;
+    if (me.paid) {
+      meter.hidden = true;
+    } else {
+      meter.hidden = false;
+      const left = Math.max(0, me.limit - me.used);
+      meter.textContent = `${left} of ${me.limit} free messages left` +
+        (me.resets_at ? ` · window resets at ${formatTime(me.resets_at)}` : "");
+    }
+    paywall.hidden = true;
+  }
+
+  async function loadMe() {
+    try {
+      const res = await fetch("/api/me");
+      me = await res.json();
+    } catch (_) {
+      me = { signed_in: false };
+    }
+    renderAccount();
+  }
+
+  function showPaywall(resetsAt) {
+    paywall.hidden = false;
+    paywallText.textContent = resetsAt
+      ? `Your free messages refill at ${formatTime(resetsAt)}, or subscribe now for unlimited chat.`
+      : "Subscribe for unlimited chat.";
+    subscribe.hidden = !me.billing_enabled;
+  }
+
+  async function signOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    log.innerHTML = "";
+    await loadMe();
+  }
+
+  signinForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    signinNote.hidden = true;
+    const res = await fetch("/api/auth/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: emailInput.value }),
+    });
+    const body = await res.json().catch(() => ({}));
+    signinNote.textContent = res.ok ? body.message : body.error || "Could not send the link.";
+    signinNote.hidden = false;
+  });
+
+  subscribe.addEventListener("click", async () => {
+    const res = await fetch("/api/billing/checkout", { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && body.url) {
+      window.location.href = body.url;
+    } else {
+      showNotice(body.error || "Subscriptions are not available right now.");
+    }
+  });
+
+  async function manageSubscription() {
+    const res = await fetch("/api/billing/portal", { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && body.url) window.location.href = body.url;
+    else showNotice(body.error || "Could not open billing.");
   }
 
   async function readStream(res, bubble) {
@@ -181,7 +257,7 @@
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !me.signed_in) return;
     input.value = "";
     showNotice("");
     addMessage(text, "user");
@@ -191,12 +267,19 @@
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session: SESSION, message: text }),
+        body: JSON.stringify({ message: text }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         bubble.remove();
-        showNotice(body.error || "Could not send the message.");
+        if (res.status === 402) {
+          await loadMe();
+          showPaywall(body.resets_at);
+        } else if (res.status === 401) {
+          await loadMe();
+        } else {
+          showNotice(body.error || "Could not send the message.");
+        }
         return;
       }
       await readStream(res, bubble);
@@ -206,7 +289,7 @@
     } finally {
       send.disabled = false;
       input.focus();
-      poll();
+      loadMe();
     }
   });
 
@@ -215,7 +298,7 @@
     const res = await fetch("/api/world", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session: SESSION, world: worldSelect.value }),
+      body: JSON.stringify({ world: worldSelect.value }),
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -225,20 +308,40 @@
     }
     state = await res.json();
     view = null;
+    log.innerHTML = "";
     addMessage(`Switched to ${worldSelect.options[worldSelect.selectedIndex].text}.`, "system");
     updatePose();
     draw();
   });
 
   stopButton.addEventListener("click", () => {
-    fetch("/api/stop", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session: SESSION }),
-    });
+    fetch("/api/stop", { method: "POST" });
   });
 
-  window.addEventListener("resize", draw);
+  account.addEventListener("click", (e) => {
+    if (e.target.dataset && e.target.dataset.manage) manageSubscription();
+  });
+
+  async function poll() {
+    try {
+      const res = await fetch("/api/state");
+      if (res.ok) {
+        state = await res.json();
+        if (worldSelect.value !== state.world) worldSelect.value = state.world;
+        updatePose();
+        draw();
+      }
+    } catch (_) {
+      pose.textContent = "Lost connection to the server. Retrying…";
+    }
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("auth") === "expired") showNotice("That sign-in link has expired or was already used. Request a new one.");
+  if (params.get("billing") === "success") showNotice("Thanks! Your subscription is active.");
+  if (params.get("billing") === "cancel") showNotice("Checkout was cancelled. You can subscribe any time.");
+
+  loadMe();
   poll();
   setInterval(poll, 200);
 })();

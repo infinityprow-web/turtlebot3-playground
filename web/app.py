@@ -1,27 +1,34 @@
-"""Web server for the TurtleBot3 playground: serves the page, runs the Claude tool loop, and keeps one
-simulated robot per visitor session.
+"""Web server for the TurtleBot3 playground: serves the page, signs visitors in by email, runs the Claude tool
+loop, enforces the free-message window and the Stripe subscription paywall, and keeps one simulated robot per
+signed-in account.
 
 Run from the project root:
-    ANTHROPIC_API_KEY=... uvicorn web.app:app --port 8000
+    DATABASE_URL=postgresql://... ANTHROPIC_API_KEY=... uvicorn web.app:app --port 8000
 """
 import asyncio
 import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
 import anthropic
+import stripe
 from dotenv import load_dotenv
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from . import billing
+from .auth import SESSION_COOKIE, SESSION_MAX_AGE_S, send_login_email
+from .db import FREE_MESSAGES_PER_WINDOW, Store, utc_now
 from .prompt import SYSTEM_PROMPT
 from .sim import SimRobot
 from .tools import TOOL_SPECS, call_tool
@@ -37,62 +44,79 @@ MAX_HISTORY = 60
 SESSION_IDLE_S = 30 * 60
 RATE_PER_HOUR = int(os.environ.get("CHAT_RATE_PER_HOUR", "20"))
 DAILY_TOTAL = int(os.environ.get("CHAT_DAILY_TOTAL", "300"))
+LOGIN_REQUESTS_PER_15_MIN = 5
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+STORE = Store(os.environ.get("DATABASE_URL", ""))
 
 
-class Session:
-    def __init__(self, world_id):
-        self.robot = SimRobot(WORLDS[world_id])
+def base_url():
+    return os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/")
+
+
+class Robot:
+    """One signed-in account's simulated robot and chat history."""
+
+    def __init__(self):
+        self.robot = SimRobot(WORLDS["house"])
         self.messages = []
         self.busy = False
         self.last_seen = time.time()
         self.lock = threading.Lock()  # guards busy
 
 
-SESSIONS = {}
-SESSIONS_LOCK = threading.Lock()
+ROBOTS = {}
+ROBOTS_LOCK = threading.Lock()
 
 
-def get_session(session_id, world_id="house"):
-    """Return the session for `session_id`, creating it if needed. None if the id is malformed."""
-    if not isinstance(session_id, str) or not 8 <= len(session_id) <= 64:
-        return None
+def robot_for(user_id):
+    """The robot for this account, created on first use. Old idle robots are dropped."""
     now = time.time()
-    with SESSIONS_LOCK:
-        for key in [k for k, s in SESSIONS.items() if now - s.last_seen > SESSION_IDLE_S and not s.busy]:
-            del SESSIONS[key]
-        session = SESSIONS.get(session_id)
-        if session is None:
-            session = SESSIONS[session_id] = Session(world_id)
-        session.last_seen = now
-        return session
+    with ROBOTS_LOCK:
+        for key in [k for k, r in ROBOTS.items() if now - r.last_seen > SESSION_IDLE_S and not r.busy]:
+            del ROBOTS[key]
+        entry = ROBOTS.get(user_id)
+        if entry is None:
+            entry = ROBOTS[user_id] = Robot()
+        entry.last_seen = now
+        return entry
 
 
-class RateLimiter:
+class Limiter:
+    """Sliding-window counter per key, used for IP and daily caps."""
+
     def __init__(self):
         self.lock = threading.Lock()
-        self.by_ip = {}
+        self.hits = {}
         self.day = None
         self.day_count = 0
 
-    def check(self, ip):
-        """Count one chat message. Returns a reason string if it is refused, else None."""
+    def allow(self, key, limit, window_s):
         now = time.time()
         with self.lock:
-            if date.today() != self.day:
+            bucket = self.hits.setdefault(key, deque())
+            while bucket and now - bucket[0] > window_s:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                return False
+            bucket.append(now)
+            return True
+
+    def allow_chat(self, ip):
+        """Per-IP hourly limit plus a daily total across all visitors. Returns a refusal message or None."""
+        if date.today() != self.day:
+            with self.lock:
                 self.day, self.day_count = date.today(), 0
-            if self.day_count >= DAILY_TOTAL:
-                return "The demo has reached its daily limit. Please try again tomorrow."
-            hits = self.by_ip.setdefault(ip, deque())
-            while hits and now - hits[0] > 3600:
-                hits.popleft()
-            if len(hits) >= RATE_PER_HOUR:
-                return "You have sent too many messages this hour. Please wait a while and try again."
-            hits.append(now)
+        if self.day_count >= DAILY_TOTAL:
+            return "The demo has reached its daily limit. Please try again tomorrow."
+        if not self.allow(f"chat:{ip}", RATE_PER_HOUR, 3600):
+            return "You are sending messages too fast. Please wait a while and try again."
+        with self.lock:
             self.day_count += 1
-            return None
+        return None
 
 
-RATE = RateLimiter()
+LIMITS = Limiter()
 
 
 def _trim(messages):
@@ -107,12 +131,12 @@ def _trim(messages):
     del messages[:cut]
 
 
-def _run_chat(session, text, events):
+def _run_chat(robot, text, events):
     """Worker thread: run the Claude tool loop and push text events onto `events`."""
-    start = len(session.messages)
+    start = len(robot.messages)
     try:
-        _trim(session.messages)
-        session.messages.append({"role": "user", "content": text})
+        _trim(robot.messages)
+        robot.messages.append({"role": "user", "content": text})
         client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
         while True:
             with client.messages.stream(
@@ -120,34 +144,61 @@ def _run_chat(session, text, events):
                 max_tokens=1024,
                 system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
                 tools=TOOL_SPECS,
-                messages=session.messages,
+                messages=robot.messages,
             ) as stream:
                 for chunk in stream.text_stream:
                     events.put({"type": "text", "text": chunk})
                 response = stream.get_final_message()
-            session.messages.append({"role": "assistant", "content": response.content})
+            robot.messages.append({"role": "assistant", "content": response.content})
             if response.stop_reason != "tool_use":
                 break
             results = []
             for block in response.content:
                 if block.type != "tool_use":
                     continue
-                output, is_error = call_tool(session.robot, block.name, block.input)
+                output, is_error = call_tool(robot.robot, block.name, block.input)
                 results.append({
                     "type": "tool_result",
                     "tool_use_id": block.id,
                     "content": output,
                     "is_error": is_error,
                 })
-            session.messages.append({"role": "user", "content": results})
+            robot.messages.append({"role": "user", "content": results})
     except Exception:
         log.exception("chat failed")
-        del session.messages[start:]  # drop the unfinished turn so the next message starts clean
+        del robot.messages[start:]  # drop the unfinished turn so the next message starts clean
         events.put({"type": "error", "message": "Something went wrong. Please try again."})
     finally:
-        with session.lock:
-            session.busy = False
+        with robot.lock:
+            robot.busy = False
         events.put(None)
+
+
+def current_user(request):
+    """(user_id, email) for the signed-in visitor, or None."""
+    return STORE.user_for_session(request.cookies.get(SESSION_COOKIE), utc_now())
+
+
+def _json_error(message, status):
+    return JSONResponse({"error": message}, status_code=status)
+
+
+async def me(request):
+    user = current_user(request)
+    if user is None:
+        return JSONResponse({"signed_in": False, "limit": FREE_MESSAGES_PER_WINDOW})
+    user_id, email = user
+    used, resets_at = STORE.usage_for(user_id, utc_now())
+    subscribed = STORE.is_subscribed(user_id)
+    return JSONResponse({
+        "signed_in": True,
+        "email": email,
+        "paid": subscribed,
+        "used": used,
+        "limit": FREE_MESSAGES_PER_WINDOW,
+        "resets_at": resets_at.isoformat() if resets_at else None,
+        "billing_enabled": bool(os.environ.get("STRIPE_SECRET_KEY")),
+    })
 
 
 async def index(request):
@@ -155,34 +206,89 @@ async def index(request):
 
 
 async def state(request):
-    session = get_session(request.query_params.get("session"))
-    if session is None:
-        return JSONResponse({"error": "bad session"}, status_code=400)
-    return JSONResponse(session.robot.snapshot())
+    """The map. Anyone can view it; signed-in visitors see their own robot."""
+    user = current_user(request)
+    if user is None:
+        return JSONResponse(SimRobot(WORLDS["house"]).snapshot())
+    return JSONResponse(robot_for(user[0]).robot.snapshot())
 
 
-async def chat(request):
+async def auth_request(request):
     try:
         body = await request.json()
     except ValueError:
-        return JSONResponse({"error": "bad request"}, status_code=400)
+        return _json_error("bad request", 400)
+    email = str(body.get("email", "")).strip().lower()
+    if len(email) > 254 or not EMAIL_PATTERN.match(email):
+        return _json_error("Enter a valid email address.", 400)
+    client_ip = request.client.host if request.client else "unknown"
+    if not LIMITS.allow(f"login:{client_ip}", LOGIN_REQUESTS_PER_15_MIN, 900):
+        return _json_error("Too many sign-in requests. Please wait a few minutes.", 429)
+    raw = STORE.create_login_token(email, utc_now())
+    link = f"{base_url()}/api/auth/verify?token={raw}"
+    try:
+        send_login_email(email, link)
+    except Exception:
+        log.exception("could not send sign-in email")
+        return _json_error("We could not send the email right now. Please try again later.", 503)
+    return JSONResponse({"ok": True, "message": "Check your email for a sign-in link."})
+
+
+async def auth_verify(request):
+    user_id = STORE.consume_login_token(request.query_params.get("token", ""), utc_now())
+    if user_id is None:
+        return RedirectResponse("/?auth=expired", status_code=303)
+    raw = STORE.create_session(user_id, utc_now())
+    response = RedirectResponse("/?auth=ok", status_code=303)
+    response.set_cookie(
+        SESSION_COOKIE, raw, max_age=SESSION_MAX_AGE_S, httponly=True, secure=True, samesite="lax", path="/"
+    )
+    return response
+
+
+async def auth_logout(request):
+    STORE.delete_session(request.cookies.get(SESSION_COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+async def chat(request):
+    user = current_user(request)
+    if user is None:
+        return _json_error("Sign in to chat with the robot.", 401)
+    user_id = user[0]
+    try:
+        body = await request.json()
+    except ValueError:
+        return _json_error("bad request", 400)
     text = str(body.get("message", "")).strip()[:MAX_MESSAGE_CHARS]
-    session = get_session(body.get("session"))
-    if not text or session is None:
-        return JSONResponse({"error": "bad request"}, status_code=400)
+    if not text:
+        return _json_error("bad request", 400)
 
-    ip = request.client.host if request.client else "unknown"
-    refusal = RATE.check(ip)
+    client_ip = request.client.host if request.client else "unknown"
+    refusal = LIMITS.allow_chat(client_ip)
     if refusal:
-        return JSONResponse({"error": refusal}, status_code=429)
+        return _json_error(refusal, 429)
 
-    with session.lock:
-        if session.busy:
-            return JSONResponse({"error": "Still answering your last message."}, status_code=409)
-        session.busy = True
+    if not STORE.is_subscribed(user_id):
+        allowed, used, resets_at = STORE.spend_message(user_id, utc_now())
+        if not allowed:
+            return JSONResponse({
+                "error": "limit",
+                "message": "You have used your free messages for now.",
+                "resets_at": resets_at.isoformat(),
+                "limit": FREE_MESSAGES_PER_WINDOW,
+            }, status_code=402)
+
+    robot = robot_for(user_id)
+    with robot.lock:
+        if robot.busy:
+            return _json_error("Still answering your last message.", 409)
+        robot.busy = True
 
     events = queue.Queue()
-    threading.Thread(target=_run_chat, args=(session, text, events), daemon=True).start()
+    threading.Thread(target=_run_chat, args=(robot, text, events), daemon=True).start()
 
     async def stream():
         while True:
@@ -195,42 +301,100 @@ async def chat(request):
 
 
 async def set_world(request):
+    user = current_user(request)
+    if user is None:
+        return _json_error("Sign in first.", 401)
     try:
         body = await request.json()
     except ValueError:
-        return JSONResponse({"error": "bad request"}, status_code=400)
+        return _json_error("bad request", 400)
     world_id = body.get("world")
-    session = get_session(body.get("session"))
-    if session is None or world_id not in WORLDS:
-        return JSONResponse({"error": "bad request"}, status_code=400)
-    with session.lock:
-        if session.busy:
-            return JSONResponse({"error": "Wait for the robot to finish first."}, status_code=409)
-        session.robot.stop()
-        session.robot = SimRobot(WORLDS[world_id])
-        session.messages = []
-    return JSONResponse(session.robot.snapshot())
+    if world_id not in WORLDS:
+        return _json_error("bad request", 400)
+    robot = robot_for(user[0])
+    with robot.lock:
+        if robot.busy:
+            return _json_error("Wait for the robot to finish first.", 409)
+        robot.robot.stop()
+        robot.robot = SimRobot(WORLDS[world_id])
+        robot.messages = []
+    return JSONResponse(robot.robot.snapshot())
 
 
 async def stop(request):
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "bad request"}, status_code=400)
-    session = get_session(body.get("session"))
-    if session is None:
-        return JSONResponse({"error": "bad request"}, status_code=400)
-    session.robot.stop()
+    user = current_user(request)
+    if user is None:
+        return _json_error("Sign in first.", 401)
+    robot_for(user[0]).robot.stop()
     return JSONResponse({"ok": True})
+
+
+async def checkout(request):
+    user = current_user(request)
+    if user is None:
+        return _json_error("Sign in first.", 401)
+    user_id, email = user
+    existing = STORE.subscription_for(user_id)
+    if existing and existing[1] in ("active", "trialing"):
+        return _json_error("You already have an active subscription.", 409)
+    try:
+        url = billing.checkout_url(user_id, email, existing[0] if existing else None, base_url())
+    except billing.BillingNotConfigured:
+        return _json_error("Subscriptions are not available right now.", 503)
+    return JSONResponse({"url": url})
+
+
+async def portal(request):
+    user = current_user(request)
+    if user is None:
+        return _json_error("Sign in first.", 401)
+    existing = STORE.subscription_for(user[0])
+    if not existing or not existing[0]:
+        return _json_error("You do not have a subscription yet.", 404)
+    try:
+        url = billing.portal_url(existing[0], base_url())
+    except billing.BillingNotConfigured:
+        return _json_error("Subscriptions are not available right now.", 503)
+    return JSONResponse({"url": url})
+
+
+async def stripe_webhook(request):
+    payload = await request.body()
+    signature = request.headers.get("stripe-signature", "")
+    try:
+        billing.handle_webhook(STORE, payload, signature)
+    except stripe.SignatureVerificationError:
+        return _json_error("bad signature", 400)
+    except billing.BillingNotConfigured:
+        return _json_error("billing is not configured", 503)
+    except (ValueError, KeyError):
+        return _json_error("bad event", 400)
+    return JSONResponse({"ok": True})
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if not os.environ.get("DATABASE_URL"):
+        raise RuntimeError("DATABASE_URL is not set")
+    STORE.init()
+    yield
 
 
 app = Starlette(
     routes=[
         Route("/", index),
+        Route("/api/me", me),
         Route("/api/state", state),
+        Route("/api/auth/request", auth_request, methods=["POST"]),
+        Route("/api/auth/verify", auth_verify),
+        Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/chat", chat, methods=["POST"]),
         Route("/api/world", set_world, methods=["POST"]),
         Route("/api/stop", stop, methods=["POST"]),
+        Route("/api/billing/checkout", checkout, methods=["POST"]),
+        Route("/api/billing/portal", portal, methods=["POST"]),
+        Route("/api/stripe/webhook", stripe_webhook, methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
     ],
+    lifespan=lifespan,
 )
