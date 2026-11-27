@@ -52,6 +52,9 @@ when you switch worlds.
 
 Live site: _link coming soon_. Once the site is deployed, the address goes here.
 
+You don't need an API key to use the live site. The server uses the project's own key, so visitors only need a
+browser.
+
 ## Run it locally
 
 Requires Python 3.12 and an Anthropic API key.
