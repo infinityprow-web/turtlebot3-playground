@@ -1,8 +1,25 @@
-# TurtleBot3 Playground
+# AI Chatbot That Moves Around a TurtleBot3
 
-A browser demo where you chat with Claude to drive a simulated TurtleBot3. Pick a world (House or Empty),
-type what you want the robot to do ("move forward 1 meter", "go in a circle", "scan around you"), and watch it
-move on the map. Nothing needs to be installed on your computer, and no ROS is needed.
+Talk to an AI chatbot and it drives a TurtleBot3 through the official House and Empty worlds. Ask it to move
+somewhere, follow a curve, or check what is around it, and it decides which robot commands to run, runs them in a
+physics simulation, and reports back. The map, the robot, and its lidar readings update live in your browser.
+
+Nothing to install: the simulator runs on the server, and the page is all you need.
+
+## What it can do
+
+- **Move with intent.** Forward and backward moves in meters, turns to an absolute heading, and timed drives at a
+  set speed. It can also combine linear and angular speed to drive circles and arcs.
+- **Sense before it moves.** A simulated 360° lidar (0.12 m to 3.5 m) feeds the chatbot. It can scan the area in
+  front or all around, and it stops 0.3 m short of anything in its path.
+- **Remember.** It keeps a map of the cells it has visited and the spots where it was blocked, so it can avoid
+  retrying a dead end.
+- **Explain briefly.** Replies are short and plain, not a log of every command it ran.
+
+## Worlds
+
+- **House:** the official TurtleBot3 house layout, with rooms, doors, and walls.
+- **Empty world:** the official empty world, with no walls.
 
 ## Run it locally
 
@@ -23,18 +40,19 @@ pytest web/tests
 ## Deploy on Render
 
 `render.yaml` describes the service. In Render, choose **New → Blueprint**, pick this repo, and enter
-`ANTHROPIC_API_KEY` when asked. Every push to `main` redeploys.
+`ANTHROPIC_API_KEY` when asked. Each push to `main` redeploys.
 
-The chat is rate limited per visitor (`CHAT_RATE_PER_HOUR`, default 20) and per day in total
-(`CHAT_DAILY_TOTAL`, default 300). Each message uses your Anthropic API credits, so set a spending limit in the
+Visitor chat is rate limited per IP (`CHAT_RATE_PER_HOUR`, default 20) and per day in total
+(`CHAT_DAILY_TOTAL`, default 300). Every message uses your Anthropic API credits, so set a spending limit in the
 Anthropic console.
 
-## More
+## Learn more
 
-[web/README.md](web/README.md) covers the settings, how the simulator works, the file layout, and known limits.
+[web/README.md](web/README.md) covers the settings, how the simulator and tool loop work, the file layout, and the
+known limits.
 
 ## Credits
 
-The House and Empty worlds are the official TurtleBot3 simulation worlds from
-[ROBOTIS turtlebot3_simulations](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under Apache-2.0.
-The House walls are extracted from the official model.
+The House and Empty worlds come from the official
+[TurtleBot3 simulations by ROBOTIS](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under
+Apache-2.0. The House walls are extracted from the official model.
