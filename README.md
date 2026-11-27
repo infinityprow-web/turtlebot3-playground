@@ -21,6 +21,26 @@ Nothing to install: the simulator runs on the server, and the page is all you ne
 - **House:** the official TurtleBot3 house layout, with rooms, doors, and walls.
 - **Empty world:** the official empty world, with no walls.
 
+## Learning ROS 2 with the chatbot
+
+ROS 2 is a robot software framework. Small programs called **nodes** pass messages to each other on named
+**topics**. A node that sends messages is a *publisher*, and one that receives them is a *subscriber*.
+
+On a real TurtleBot3, the control node `move_turtlebot3` works like this:
+
+| Topic | Direction | Message | What it means |
+| --- | --- | --- | --- |
+| `/cmd_vel` | node publishes | `TwistStamped` | Speed commands: how fast to drive forward and how fast to turn |
+| `/odom` | node subscribes | `Odometry` | Where the robot is, from its wheels |
+| `/scan` | node subscribes | `LaserScan` | What the lidar sees, one distance per beam |
+
+The chatbot's tools follow the same pattern. A tool such as `set_velocity` sends speed commands, like `/cmd_vel`,
+and `get_pose` and `scan_front` read back the same kinds of data as `/odom` and `/scan`. The web demo simulates
+the robot in plain Python rather than running ROS 2 itself, but it keeps this design, so what you learn here applies
+to real ROS 2 robots.
+
+Try asking the chatbot: *"How does the robot know where it is?"* or *"What is ROS 2?"*
+
 ## Simulation
 
 The robot lives in a physics-based simulation on the server. It uses differential-drive motion with the same speed
