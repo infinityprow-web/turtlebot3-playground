@@ -21,6 +21,17 @@ Nothing to install: the simulator runs on the server, and the page is all you ne
 - **House:** the official TurtleBot3 house layout, with rooms, doors, and walls.
 - **Empty world:** the official empty world, with no walls.
 
+## Simulation
+
+The robot lives in a physics-based simulation on the server. It uses differential-drive motion with the same speed
+and stop limits as a real TurtleBot3 (0.2 m/s linear, 1.0 rad/s angular, 0.3 m stop margin), and the lidar works by
+ray casting against the walls of the official worlds. Each visitor gets their own robot, and the simulation resets
+when you switch worlds.
+
+## Website
+
+Live site: _link coming soon_. Once the site is deployed, the address goes here.
+
 ## Run it locally
 
 Requires Python 3.12 and an Anthropic API key.
