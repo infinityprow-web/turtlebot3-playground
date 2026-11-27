@@ -64,6 +64,18 @@ Live site: _link coming soon_. Once the site is deployed, the address goes here.
 You don't need an API key to use the live site. The server uses the project's own key, so visitors only need a
 browser and an email address.
 
+## Terminal chat
+
+Prefer the terminal? Download the single file `web/terminal.py`. It has no API key in it. Install httpx and run it:
+
+```bash
+pip install httpx
+python terminal.py --site https://YOUR-PLAYGROUND-ADDRESS
+```
+
+Sign in with your email and the 6-digit code we send. Your messages are answered by the playground server, which holds
+the key. The 25-free-messages-per-12-hours rule and the subscription apply in the terminal too.
+
 ## Run it locally
 
 Requires Python 3.12, a Postgres database, and an Anthropic API key.

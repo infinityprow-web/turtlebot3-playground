@@ -65,9 +65,10 @@ class Store:
 
     # --- sign-in -------------------------------------------------------------
 
-    def create_login_token(self, email, now):
-        """Store a single-use login token for `email`. Returns the raw token to put in the email link."""
-        raw = secrets.token_urlsafe(32)
+    def create_login_token(self, email, now, secret=None):
+        """Store a single-use login secret for `email` and return it. The secret is random unless the caller gives
+        one (the terminal sign-in uses "email:code" so the same code cannot match two accounts)."""
+        raw = secret or secrets.token_urlsafe(32)
         with self.connect() as conn:
             user_id = conn.execute(
                 "INSERT INTO users (email) VALUES (%s) ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email "

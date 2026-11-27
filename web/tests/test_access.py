@@ -162,3 +162,20 @@ def test_chat_returns_402_when_free_window_is_used(store):
     assert response.status_code == 402
     assert response.json()["error"] == "limit"
     assert web_app.FREE_MESSAGES_PER_WINDOW == 25
+
+
+def test_terminal_code_sign_in_returns_a_bearer_token(store):
+    from web import app as web_app
+    web_app.STORE.database_url = store.database_url
+    store.create_login_token("term@example.com", NOW, secret="term@example.com:246810")
+    from starlette.testclient import TestClient
+    client = TestClient(web_app.app)
+    wrong = client.post("/api/cli/verify", json={"email": "term@example.com", "code": "000000"})
+    assert wrong.status_code == 400
+    right = client.post("/api/cli/verify", json={"email": "term@example.com", "code": "246810"})
+    assert right.status_code == 200
+    token = right.json()["token"]
+    me = client.get("/api/me", headers={"Authorization": f"Bearer {token}"}).json()
+    assert me["signed_in"] and me["email"] == "term@example.com"
+    again = client.post("/api/cli/verify", json={"email": "term@example.com", "code": "246810"})
+    assert again.status_code == 400  # a code works once

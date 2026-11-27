@@ -11,6 +11,7 @@ import logging
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 from collections import deque
@@ -27,7 +28,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import billing
-from .auth import SESSION_COOKIE, SESSION_MAX_AGE_S, send_login_email
+from .auth import SESSION_COOKIE, SESSION_MAX_AGE_S, send_login_code, send_login_email
 from .db import FREE_MESSAGES_PER_WINDOW, Store, utc_now
 from .prompt import SYSTEM_PROMPT
 from .sim import SimRobot
@@ -175,8 +176,11 @@ def _run_chat(robot, text, events):
 
 
 def current_user(request):
-    """(user_id, email) for the signed-in visitor, or None."""
-    return STORE.user_for_session(request.cookies.get(SESSION_COOKIE), utc_now())
+    """(user_id, email) for the signed-in visitor, or None. The website sends a cookie; the terminal app sends the
+    same kind of session as a bearer token."""
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else request.cookies.get(SESSION_COOKIE)
+    return STORE.user_for_session(token, utc_now())
 
 
 def _json_error(message, status):
@@ -244,6 +248,45 @@ async def auth_verify(request):
         SESSION_COOKIE, raw, max_age=SESSION_MAX_AGE_S, httponly=True, secure=True, samesite="lax", path="/"
     )
     return response
+
+
+async def cli_request_code(request):
+    """Email a 6-digit sign-in code for the terminal app."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return _json_error("bad request", 400)
+    email = str(body.get("email", "")).strip().lower()
+    if len(email) > 254 or not EMAIL_PATTERN.match(email):
+        return _json_error("Enter a valid email address.", 400)
+    client_ip = request.client.host if request.client else "unknown"
+    if not LIMITS.allow(f"login:{client_ip}", LOGIN_REQUESTS_PER_15_MIN, 900):
+        return _json_error("Too many sign-in requests. Please wait a few minutes.", 429)
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    STORE.create_login_token(email, utc_now(), secret=f"{email}:{code}")
+    try:
+        send_login_code(email, code)
+    except Exception:
+        log.exception("could not send sign-in code")
+        return _json_error("We could not send the code right now. Please try again later.", 503)
+    return JSONResponse({"ok": True, "message": "Check your email for a 6-digit code."})
+
+
+async def cli_verify_code(request):
+    """Exchange the emailed code for a session token that the terminal app keeps."""
+    try:
+        body = await request.json()
+    except ValueError:
+        return _json_error("bad request", 400)
+    email = str(body.get("email", "")).strip().lower()
+    code = str(body.get("code", "")).strip()
+    client_ip = request.client.host if request.client else "unknown"
+    if not LIMITS.allow(f"code:{client_ip}", 10, 900):
+        return _json_error("Too many attempts. Please wait a few minutes.", 429)
+    user_id = STORE.consume_login_token(f"{email}:{code}", utc_now())
+    if user_id is None:
+        return _json_error("That code is wrong or has expired. Request a new one.", 400)
+    return JSONResponse({"token": STORE.create_session(user_id, utc_now())})
 
 
 async def auth_logout(request):
@@ -388,6 +431,8 @@ app = Starlette(
         Route("/api/auth/request", auth_request, methods=["POST"]),
         Route("/api/auth/verify", auth_verify),
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
+        Route("/api/cli/request", cli_request_code, methods=["POST"]),
+        Route("/api/cli/verify", cli_verify_code, methods=["POST"]),
         Route("/api/chat", chat, methods=["POST"]),
         Route("/api/world", set_world, methods=["POST"]),
         Route("/api/stop", stop, methods=["POST"]),
