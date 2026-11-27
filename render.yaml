@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: turtlebot3-playground
+    runtime: python
+    plan: free
+    buildCommand: pip install -r web/requirements.txt
+    startCommand: uvicorn web.app:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: CHAT_RATE_PER_HOUR
+        value: "20"
+      - key: CHAT_DAILY_TOTAL
+        value: "300"
