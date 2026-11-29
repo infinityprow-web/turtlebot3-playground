@@ -1,3 +1,9 @@
+databases:
+  - name: turtlebot3-db
+    databaseName: turtlebot3
+    user: turtlebot3
+    plan: free
+
 services:
   - type: web
     name: turtlebot3-playground
@@ -9,7 +15,9 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: turtlebot3-db
+          property: connectionString
       - key: PUBLIC_BASE_URL
         sync: false
       - key: RESEND_API_KEY
