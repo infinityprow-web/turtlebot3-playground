@@ -1,6 +1,6 @@
 # TurtleBot3 Playground
 
-A browser demo for learning robotics with Claude. Pick a world (the official TurtleBot3 House or Empty world), then
+A browser demo for learning robotics with Claude. Pick a world (the official TurtleBot3 House, the Empty world, or a random map), then
 chat with Claude to drive a simulated TurtleBot3. Visitors sign in with Google. Each account gets 25 chat messages
 per 12 hours for free, and a Stripe subscription gives unlimited chat.
 
@@ -11,7 +11,8 @@ parent folder, which controls a real robot.
 
 - **View the map.** Anyone can open the page and see the robot and the world.
 - **Sign in.** Click **Sign in with Google** and choose your account. Sign-in is needed to chat.
-- **Pick a world.** The official TurtleBot3 House (walls from the official model) or Empty world (no walls).
+- **Pick a world.** The official TurtleBot3 House (walls from the official model), the Empty world (no walls), or a
+  random map. The random map is a new house-like layout each time you press **New map**.
   Switching resets your robot and your chat.
 - **Chat with Claude.** Ask it to move, turn, scan, drive in a circle, or explain how the robot works and what ROS 2
   is. Replies are short.
@@ -39,7 +40,7 @@ It opens your browser to sign in with Google. When you finish there, it keeps a 
 the key never leaves the server. The same 25 free messages per 12 hours apply, and the same subscription unlocks
 unlimited chat.
 
-In the chat: `/world house|empty`, `/stop`, `/me`, and `/quit`.
+In the chat: `/world house|empty|random`, `/stop`, `/me`, and `/quit`.
 
 ## Accounts, limits, and subscriptions
 
@@ -131,7 +132,8 @@ The model is set by `MODEL` in `app.py`. Each reply is capped at 1024 tokens.
   `claude_turtlebot3/server.py`.
 - `prompt.py`: the system prompt. It is based on `claude_turtlebot3/claude_client.py`, written for beginners, and it
   explains ROS 2 briefly when asked.
-- `worlds.py`: the worlds, with their start poses (the official launch-file spawn positions). Add a world here and in
+- `worlds.py`: the worlds, with their start poses (the official launch-file spawn positions), and `random_world(seed)`,
+  which builds the random maps (rooms split by walls, one doorway per split, so every room is reachable). Add a fixed world here and in
   the page's drop-down.
 - `data/turtlebot3_house.json`: the House walls, extracted from the official model.
 - `scripts/extract_house.py`: regenerates that JSON. Run it with the path to `turtlebot3_house/model.sdf`.
@@ -139,6 +141,8 @@ The model is set by `MODEL` in `app.py`. Each reply is capped at 1024 tokens.
 - `terminal.py`: the standalone terminal client. Share this one file; it has no key.
 - `tests/test_sim.py`: tests for the simulator and tools.
 - `tests/test_access.py`: tests for the free window, sign-in, and the Stripe webhook (needs `TEST_DATABASE_URL`).
+- `tests/test_terminal.py`: the terminal's Google sign-in, end to end against the server (needs `TEST_DATABASE_URL`).
+- `tests/test_worlds.py`: the random maps: same seed gives the same map, the start is clear of walls, and every room is reachable.
 
 ## Credits
 

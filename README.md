@@ -1,6 +1,6 @@
 # TurtleBot3 Playground
 
-**Chat with Claude, and watch it drive a TurtleBot3 in the official House and Empty worlds.**
+**Chat with Claude, and watch it drive a TurtleBot3 in the official House and Empty worlds, or in random maps.**
 
 Ask it to move, turn, follow a curve, or check what's around it. Claude picks the robot commands, the simulator runs
 them, and the map, lidar, and velocity topics update live in your browser. The map is drawn in the style of RViz, the ROS 2
@@ -44,6 +44,8 @@ account.
 
 - **House:** the official TurtleBot3 house, with its walls taken from the official model.
 - **Empty world:** the official empty world, with no walls.
+- **Random map:** a new house-like layout each time you press **New map** (or choose `random` in the terminal). Every
+  room has a doorway, so the robot can reach all of them.
 
 ## Quick start (run it locally)
 
@@ -191,7 +193,8 @@ pytest test                      # ROS package style checks (flake8, pep257)
 - **Chat history is kept in memory.** Restarting the server clears chat history and robot positions. Accounts, usage
   and subscriptions are stored in Postgres.
 - **Rate limits use the client IP.** Run behind a reverse proxy with `--proxy-headers --forwarded-allow-ips '*'`.
-- **Add a Terms and Privacy page** before you take payments.
+- **Add a Terms page** before you take payments. A draft privacy page is at `web/static/privacy.html`
+  (`/static/privacy.html` on the site). Review it before relying on it.
 
 ## Credits
 
