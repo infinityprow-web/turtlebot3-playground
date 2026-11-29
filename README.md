@@ -116,10 +116,10 @@ The file is git-ignored, so it stays on your computer.
 ### 5. Start the simulator (terminal 1)
 
 ```bash
+unset LD_LIBRARY_PATH GTK_PATH GIO_MODULE_DIR LOCPATH   # run this first: avoids a snap library clash on some Ubuntu installs
 source /opt/ros/jazzy/setup.bash
 source ~/turtlebot3_ws/install/setup.bash     # the workspace with turtlebot3_gazebo
 export TURTLEBOT3_MODEL=burger
-unset LD_LIBRARY_PATH GTK_PATH GIO_MODULE_DIR LOCPATH   # avoids a snap library clash on some Ubuntu installs
 ros2 launch turtlebot3_gazebo empty_world.launch.py
 ```
 
