@@ -1,72 +1,17 @@
 # TurtleBot3 Playground
 
-**Chat with Claude, and watch it drive a TurtleBot3 in the official House and Empty worlds, or in random maps.**
+**Chat with Claude in your terminal, and watch it drive a TurtleBot3 in Gazebo.**
 
-Ask it to move, turn, follow a curve, or check what's around it. Claude picks the robot commands, the simulator runs
-them, and the map, lidar, and velocity topics update live in your browser. The map is drawn in the style of RViz, the ROS 2
-visualiser, so you can see what the robot sees.
-
-It is also a learning tool. Ask *"How does the robot know where it is?"* or *"What is ROS 2?"* and it explains in
-plain words, using the same topics and messages a real TurtleBot3 uses.
+Ask it to move, turn, follow a curve, or check what's around it. Claude picks the robot commands, and they run on a
+TurtleBot3 through ROS 2. It is also a learning tool: ask *"How does the robot know where it is?"* or *"What is ROS 2?"*
+and it explains in plain words, using the same topics and messages a real TurtleBot3 uses.
 
 This repo has two parts:
 
-- **The website** (`web/`): the browser playground above, with its own simulator. You don't need ROS for it.
-- **The ROS 2 chat** (`claude_turtlebot3/`): a terminal chat that drives a TurtleBot3 in Gazebo, or a real robot. See
-  [Chat in the terminal (ROS 2 and Gazebo)](#chat-in-the-terminal-ros-2-and-gazebo).
-
-**Live demo:** https://turtlebot3-playground.onrender.com
-
-![The playground map, with live telemetry for /cmd_vel, /odom and /scan](docs/map-and-telemetry.png)
-
-## Features
-
-- **Move with intent.** Forward and backward moves in meters, turns to an absolute heading, and timed drives at a set
-  speed. Combine linear and angular speed to drive circles and arcs.
-- **Sense before it moves.** A simulated 360° lidar (0.12 m to 3.5 m) feeds Claude. It scans the area ahead or all
-  around, and it stops 0.3 m short of anything in its path.
-- **Remember.** The robot keeps a 0.25 m grid of the cells it has visited and the spots where it was blocked, so it
-  does not retry a dead end.
-- **RViz-style map.** Occupancy-map colours, a 1 m grid, the robot's base_link axes, the odometry path, and lidar hits
-  as points, with a scale bar.
-- **Live ROS-style topics.** `/cmd_vel`, `/odom`, and `/scan` are shown with their message types and publishers, with
-  live bars and readings.
-- **See the reasoning.** The chat shows Claude's text and each tool call and result as they happen. Optional extended
-  thinking streams the model's reasoning too.
-- **Accounts and subscriptions.** Google sign-in (no password to manage), a free tier, and a Stripe subscription for unlimited chat.
-
-## Pricing
-
-- Sign in with your Google account. The site never sees your Google password.
-- Each account gets **25 free chat messages every 12 hours**. The page shows how many are left and when they refill.
-- **Subscribe** through Stripe for unlimited chat. Card details are entered only on Stripe's pages, and the site never
-  stores them.
-- Viewing the map is free and needs no account.
-
-The operator sets the subscription price in Stripe. See [Stripe setup](web/README.md#stripe-setup) to connect your own
-account.
-
-## Worlds
-
-- **House:** the official TurtleBot3 house, with its walls taken from the official model.
-- **Empty world:** the official empty world, with no walls.
-- **Random map:** a new house-like layout each time you press **New map**. Every room has a doorway, so the robot can
-  reach all of them.
-
-## Quick start (run the website locally)
-
-You need Python 3.12, a Postgres database, and an Anthropic API key.
-
-```bash
-pip install -r web/requirements.txt
-export DATABASE_URL=postgresql://user:password@localhost/turtlebot3
-export ANTHROPIC_API_KEY=your-key-here
-export GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com      # see web/README.md, Google sign-in setup
-export GOOGLE_CLIENT_SECRET=your-client-secret
-uvicorn web.app:app --port 8000
-```
-
-Open <http://localhost:8000>. See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
+- **The ROS 2 terminal chat** (`claude_turtlebot3/`). This is the main way to use the project. See
+  [Chat in the terminal](#chat-in-the-terminal-ros-2-and-gazebo).
+- **The website** (`web/`). A browser version with its own Python simulator, as a side option. It doesn't need ROS. See
+  [The website](#the-website-side-option).
 
 ## Chat in the terminal (ROS 2 and Gazebo)
 
@@ -157,42 +102,41 @@ If you use a different Python 3.12 virtual environment, change the `PYTHONPATH` 
 | `claude_turtlebot3/claude_client.py` | The terminal chat loop, with a 25-message window. |
 | `claude_turtlebot3/requirements.txt` | The three Python packages the chat needs (`anthropic`, `fastmcp`, `python-dotenv`). |
 
-## Deploy to Render
+## The website (side option)
 
-[`render.yaml`](render.yaml) describes the website service: it installs `web/requirements.txt` and runs uvicorn behind Render's
-proxy. Set these secrets in the Render dashboard:
+A browser version of the same idea, with a Python simulator of the robot instead of Gazebo. You don't need ROS for it.
+It is useful if you can't run the terminal chat.
 
-| Variable | Purpose |
-| --- | --- |
-| `ANTHROPIC_API_KEY` | Claude API key (server-side only) |
-| `DATABASE_URL` | Postgres connection string |
-| `PUBLIC_BASE_URL` | Your public address, used for the Google return address and Stripe return pages |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in (see `web/README.md`) |
-| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Subscriptions |
+**Live demo:** https://turtlebot3-playground.onrender.com
 
-## Architecture
+![The playground map, with live telemetry for /cmd_vel, /odom and /scan](docs/map-and-telemetry.png)
 
-```
-browser ──► FastAPI/Starlette (web/app.py) ──► Claude Messages API (tool use)
-   │                 │                                   │
-   │  polls /api/state, streams /api/chat (SSE)          │ tool calls
-   │                 ▼                                   ▼
-   └── map, topics  SimRobot (web/sim.py) ◄──── tools (web/tools.py)
-                     ray-cast lidar · differential-drive motion · 0.25 m memory
-                     │
-                     ▼
-                  Postgres (accounts, sessions, usage, subscriptions)
-```
+- **Move with intent.** Forward and backward moves in meters, turns to an absolute heading, and timed drives at a set
+  speed. Combine linear and angular speed to drive circles and arcs.
+- **Sense before it moves.** A simulated 360° lidar (0.12 m to 3.5 m) feeds Claude. It scans the area ahead or all
+  around, and it stops 0.3 m short of anything in its path.
+- **Remember.** The robot keeps a 0.25 m grid of the cells it has visited and the spots where it was blocked, so it
+  does not retry a dead end.
+- **RViz-style map.** Occupancy-map colours, a 1 m grid, the robot's base_link axes, the odometry path, and lidar hits
+  as points, with a scale bar.
+- **Live ROS-style topics.** `/cmd_vel`, `/odom`, and `/scan` are shown with their message types and publishers, with
+  live bars and readings.
+- **See the reasoning.** The chat shows Claude's text and each tool call and result as they happen. Optional extended
+  thinking streams the model's reasoning too.
 
-- `web/sim.py` simulates the robot in pure Python and publishes simulated topics for the page.
-- `web/tools.py` defines the tools Claude sees. Names and limits match the ROS package.
-- `web/app.py` serves the page, runs the Claude tool loop in a worker thread, and streams events.
-- `web/static/` is the page: an RViz-style map, live telemetry, the topic console, and the chat. No build step.
+**Worlds:** the official TurtleBot3 **House**, the **Empty world**, and **random maps**. A random map is a new
+house-like layout each time you press **New map**, and every room has a doorway.
+
+**Accounts:** sign in with Google (no password to manage). Each account gets **25 free chat messages every 12 hours**,
+and a Stripe subscription gives unlimited chat. Viewing the map is free and needs no account.
+
+To run the website on your own computer, or to deploy your own copy, see [web/README.md](web/README.md). It covers the
+database, the Google sign-in setup, the environment variables, and the Render deployment ([`render.yaml`](render.yaml)).
 
 ## Tests
 
 ```bash
-pytest web/tests                 # simulator, tools, and random maps; database tests are skipped without a database
+pytest web/tests                 # website simulator, tools, and random maps; database tests are skipped without a database
 TEST_DATABASE_URL=postgresql://user:password@localhost/turtlebot3_test pytest web/tests   # everything
 pytest test                      # ROS package style checks (flake8, pep257)
 ```
@@ -200,12 +144,9 @@ pytest test                      # ROS package style checks (flake8, pep257)
 ## Limits and known gaps
 
 - **The website's simulator is not Gazebo or ROS 2.** It follows the same speed, stop and memory limits as the real
-  robot, and it simulates the lidar by ray casting against the walls. The ROS chat uses Gazebo or a real robot.
+  robot, and it simulates the lidar by ray casting against the walls. The terminal chat uses Gazebo or a real robot.
 - **Obstacles to the side are not checked** by the move tools, the same as the real robot.
-- **Chat history is kept in memory.** Restarting the server clears chat history and robot positions. Accounts, usage
-  and subscriptions are stored in Postgres.
-- **Rate limits use the client IP.** Run behind a reverse proxy with `--proxy-headers --forwarded-allow-ips '*'`.
-- **Add a Terms page** before you take payments. A draft privacy page is at `web/static/privacy.html`
+- **Add a Terms page** before you take payments on the website. A draft privacy page is at `web/static/privacy.html`
   (`/static/privacy.html` on the site). Review it before relying on it.
 
 ## Credits
