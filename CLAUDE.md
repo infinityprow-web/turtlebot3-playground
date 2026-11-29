@@ -42,7 +42,7 @@ pytest web/tests/test_sim.py::test_move_publishes_cmd_vel_and_returns_to_zero   
 TEST_DATABASE_URL=postgresql://user:pass@localhost/turtlebot3_test pytest web/tests   # includes DB tests
 ```
 
-`test_access.py` and `test_terminal.py` need the database. The database tests drop and recreate their tables, so point
+`test_access.py` needs the database. The database tests drop and recreate their tables, so point
 `TEST_DATABASE_URL` at a throwaway database. If ROS is sourced, its pytest plugins can fail to load in the web tests.
 Add `-p no:launch_testing -p no:launch -p no:ament_copyright -p no:ament_flake8 -p no:ament_pep257` to skip them, or set
 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (which disables every entry-point plugin, so add back any you need).
@@ -59,22 +59,25 @@ Sign-in is Google only. The OAuth client must list `http://localhost:8000/api/au
 `WEB_SHOW_THINKING=1` asks the model for extended thinking and streams it to the page. That path is not yet verified
 against the live API.
 
-Terminal client (needs `httpx`; it opens the browser for Google sign-in and saves a token in
-`~/.config/turtlebot3-playground/token`):
+The ROS terminal chat (the only terminal client) drives the robot in Gazebo or on a real TurtleBot3. Gazebo, with
+`TURTLEBOT3_MODEL=burger`, in one terminal:
 
 ```bash
-python3 web/terminal.py --site https://turtlebot3-playground.onrender.com   # or no --site for localhost:8000
+source /opt/ros/jazzy/setup.bash && source ~/turtlebot3_ws/install/setup.bash
+ros2 launch turtlebot3_gazebo empty_world.launch.py
 ```
 
-Chat with Claude, which drives the real robot (needs `/odom` and `/scan` publishing):
+Then the chat, in another terminal (it needs `/odom`, `/scan`, and `/cmd_vel` from the robot):
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-PYTHONPATH=$PWD/.venv/lib/python3.12/site-packages:$PYTHONPATH /usr/bin/python3 claude_turtlebot3/claude_client.py
+PYTHONPATH=$HOME/claude_venv/lib/python3.12/site-packages:$PYTHONPATH /usr/bin/python3 claude_turtlebot3/claude_client.py
 ```
 
-The system `/usr/bin/python3` has `rclpy`, and `.venv` does not, so the venv's packages go on `PYTHONPATH` instead.
-`claude_client.py` reads `ANTHROPIC_API_KEY` or `API_KEY` from `claude_turtlebot3/.env`.
+The system `/usr/bin/python3` has `rclpy`, and the venv (`~/claude_venv`, built from `claude_turtlebot3/requirements.txt`)
+does not, so the venv's packages go on `PYTHONPATH`. `claude_client.py` reads `ANTHROPIC_API_KEY` or `API_KEY` from
+`claude_turtlebot3/.env`. Gazebo's launch needs `unset LD_LIBRARY_PATH GTK_PATH GIO_MODULE_DIR LOCPATH` on some Ubuntu
+installs, because of a snap library clash.
 
 Deploys: Render's blueprint (`render.yaml`) provisions the Postgres database `turtlebot3-db` and sets `DATABASE_URL`
 from it. Pushing to `main` auto-deploys. Secrets (`ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_BASE_URL`,
@@ -120,9 +123,8 @@ Data flow: user → `claude_client.py` → Messages API → `tool_use` → MCP s
   sentinel. `POST /api/world` accepts `house`, `empty`, or `random` (a new seed each time).
 - Sign-in (`web/google_auth.py` and the routes in `web/app.py`): the website calls `/api/auth/google/start`, Google
   redirects to `/api/auth/google/callback`, and the callback checks a single-use `state` in `OAUTH_STATES`, exchanges
-  the code, accepts only a verified Google email, and sets the `tb3_session` cookie. The terminal calls
-  `POST /api/cli/begin` to get a Google URL and a poll id, opens the URL, and polls `/api/cli/poll`. The callback stores
-  the session token in `CLI_LOGINS`, and the poll hands it out once. `OAUTH_STATES` and `CLI_LOGINS` live in process
+  the code, accepts only a verified Google email, and sets the `tb3_session` cookie. `POST /api/cli/begin`
+  and `/api/cli/poll` (session tokens kept in `CLI_LOGINS`) are unused since the web terminal was removed. `OAUTH_STATES` and `CLI_LOGINS` live in process
   memory, so a sign-in in progress is lost on restart and the design assumes one server instance.
 - `web/db.py` is the Postgres store. Tables: `users` (unique lowercase email), `sessions` (only a hash of the token is
   stored), `usage`, `subscriptions`. Message counters are single SQL statements, so concurrent requests cannot overspend
@@ -131,8 +133,8 @@ Data flow: user → `claude_client.py` → Messages API → `tool_use` → MCP s
 - `web/static/` (`index.html`, `app.js`, `style.css`, `privacy.html`) has no build step. The page polls `/api/state`
   every 200 ms and draws an RViz-style top-down map in `draw()`: screen x = `ox - y*scale`, screen y = `oy - x*scale`,
   so x points up the screen. `privacy.html` is the privacy page linked from the Google OAuth branding settings.
-- `web/terminal.py` is a standalone terminal client. It holds no key; it signs in through the browser and keeps the
-  session token in `~/.config/turtlebot3-playground/token`.
+- `web/terminal.py` was removed. The ROS chat (`claude_turtlebot3/claude_client.py`) is the only terminal client. The
+  `/api/cli/*` routes in `web/app.py` were for the removed web terminal and are unused now.
 
 ## Gotchas
 

@@ -9,6 +9,12 @@ visualiser, so you can see what the robot sees.
 It is also a learning tool. Ask *"How does the robot know where it is?"* or *"What is ROS 2?"* and it explains in
 plain words, using the same topics and messages a real TurtleBot3 uses.
 
+This repo has two parts:
+
+- **The website** (`web/`): the browser playground above, with its own simulator. You don't need ROS for it.
+- **The ROS 2 chat** (`claude_turtlebot3/`): a terminal chat that drives a TurtleBot3 in Gazebo, or a real robot. See
+  [Chat in the terminal (ROS 2 and Gazebo)](#chat-in-the-terminal-ros-2-and-gazebo).
+
 **Live demo:** https://turtlebot3-playground.onrender.com
 
 ![The playground map, with live telemetry for /cmd_vel, /odom and /scan](docs/map-and-telemetry.png)
@@ -44,10 +50,10 @@ account.
 
 - **House:** the official TurtleBot3 house, with its walls taken from the official model.
 - **Empty world:** the official empty world, with no walls.
-- **Random map:** a new house-like layout each time you press **New map** (or choose `random` in the terminal). Every
-  room has a doorway, so the robot can reach all of them.
+- **Random map:** a new house-like layout each time you press **New map**. Every room has a doorway, so the robot can
+  reach all of them.
 
-## Quick start (run it locally)
+## Quick start (run the website locally)
 
 You need Python 3.12, a Postgres database, and an Anthropic API key.
 
@@ -60,77 +66,100 @@ export GOOGLE_CLIENT_SECRET=your-client-secret
 uvicorn web.app:app --port 8000
 ```
 
-Open <http://localhost:8000>, or chat from a terminal instead (see below).
+Open <http://localhost:8000>. See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
 
-## Chat from the terminal
+## Chat in the terminal (ROS 2 and Gazebo)
 
-The terminal client (`web/terminal.py`) chats with the playground server, which makes the Claude calls. It holds no
-API key, so you don't need one on your computer. It needs Python 3.8 or newer and the `httpx` library, and a web browser
-for the one-time Google sign-in.
+Claude drives the TurtleBot3 through ROS 2 and an MCP server. The same chat works with a Gazebo simulation or a real
+robot. It was tested on Ubuntu 24.04 with ROS 2 Jazzy and `turtlebot3_gazebo` (`TURTLEBOT3_MODEL=burger`).
 
-### Setup
+You need ROS 2 Jazzy, the TurtleBot3 packages with Gazebo (`turtlebot3_simulations`), and an Anthropic API key. Each person
+who runs the chat uses their own key.
 
-1. **Install httpx.** From the project folder:
+### 1. Install ROS 2 and TurtleBot3
 
-   ```bash
-   python3 -m pip install httpx
-   ```
+Follow the ROBOTIS TurtleBot3 installation guide for ROS 2 Jazzy. Build the simulation packages in a workspace, such as
+`~/turtlebot3_ws`, so that `turtlebot3_gazebo` is available.
 
-   On Ubuntu 24.04 and newer this fails with `error: externally-managed-environment`. Install with:
+### 2. Get the code and build the package
 
-   ```bash
-   python3 -m pip install --user --break-system-packages httpx
-   ```
+```bash
+mkdir -p ~/claude_ws/src && cd ~/claude_ws/src
+git clone https://github.com/infinityprow-web/turtlebot3-playground.git claude_turtlebot3
+cd ~/claude_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select claude_turtlebot3
+```
 
-   Or use a virtual environment, and run the chat with its Python:
+### 3. Install the chat's Python packages
 
-   ```bash
-   python3 -m venv ~/tb3 && ~/tb3/bin/pip install httpx
-   ~/tb3/bin/python web/terminal.py --site https://turtlebot3-playground.onrender.com
-   ```
+The chat runs with the system Python, because that is the one with `rclpy`. Its other three packages go in a virtual
+environment:
 
-2. **Start the chat.** To use the live site:
+```bash
+sudo apt install python3-venv          # only if the next command says "ensurepip is not available"
+python3 -m venv ~/claude_venv
+~/claude_venv/bin/pip install -r ~/claude_ws/src/claude_turtlebot3/claude_turtlebot3/requirements.txt
+```
 
-   ```bash
-   python3 web/terminal.py --site https://turtlebot3-playground.onrender.com
-   ```
+### 4. Add your API key
 
-   To use a server you run yourself (see Quick start above), leave out `--site`. It defaults to `http://localhost:8000`.
-   You can also pick the starting world with `--world house`, `--world empty`, or `--world random`.
+Create `~/claude_ws/src/claude_turtlebot3/claude_turtlebot3/.env` with this line, using your key from
+https://console.anthropic.com:
 
-3. **Sign in with Google.** The first time, the terminal prints a Google link and opens it in your browser. Pick your
-   Google account and allow access. The browser then shows "Signed in", and the terminal prints `Signed in.` and starts
-   the chat. If the browser doesn't open, copy the link the terminal printed into a browser yourself.
+```
+ANTHROPIC_API_KEY=your-key-here
+```
 
-   The terminal waits up to 5 minutes for the sign-in. Press Ctrl-C to cancel. Your session is saved in
-   `~/.config/turtlebot3-playground/token` (readable only by you), so you won't have to sign in again on this computer.
+The file is git-ignored, so it stays on your computer.
 
-### Commands in the chat
+### 5. Start the simulator (terminal 1)
 
-| Command | Action |
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/turtlebot3_ws/install/setup.bash     # the workspace with turtlebot3_gazebo
+export TURTLEBOT3_MODEL=burger
+unset LD_LIBRARY_PATH GTK_PATH GIO_MODULE_DIR LOCPATH   # avoids a snap library clash on some Ubuntu installs
+ros2 launch turtlebot3_gazebo empty_world.launch.py
+```
+
+Wait for the Gazebo window. In another terminal, `ros2 topic list` should show `/cmd_vel`, `/odom`, and `/scan`.
+
+### 6. Start the chat (terminal 2)
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd ~/claude_ws/src/claude_turtlebot3
+PYTHONPATH=$HOME/claude_venv/lib/python3.12/site-packages:$PYTHONPATH /usr/bin/python3 claude_turtlebot3/claude_client.py
+```
+
+When it prints `Connected. Tools: ...`, type a request such as `move forward 0.5 meters`. Ctrl-D quits. Each message counts
+toward the limit of 25 messages per 12 hours, which is kept in `claude_turtlebot3/.chat_usage.json`.
+
+If you use a different Python 3.12 virtual environment, change the `PYTHONPATH` path to match it.
+
+### Troubleshooting
+
+| Problem | Fix |
 | --- | --- |
-| `/world house`, `/world empty`, or `/world random` | Switch worlds. `random` makes a new random map each time. This resets the robot and your chat. |
-| `/stop` | Stop the robot |
-| `/me` | Show how many messages you have left |
-| `/quit` | Leave (Ctrl-D also works) |
+| `ModuleNotFoundError: No module named 'rclpy'` | Use `/usr/bin/python3` after sourcing `/opt/ros/jazzy/setup.bash`. |
+| `ANTHROPIC_API_KEY is not set` | Create the `.env` file in step 4. |
+| `No module named 'fastmcp'` or `'anthropic'` | Check the `PYTHONPATH` in step 6 points to `~/claude_venv/lib/python3.12/site-packages`. |
+| The robot doesn't move, or the client reports no odometry | Make sure the simulator from step 5 is running, and that `ros2 topic list` shows `/odom`, `/scan`, and `/cmd_vel`. |
+| Gazebo fails with `symbol lookup error` (libpthread) | Run the `unset` line from step 5 in the same terminal before launching. |
 
-### Sign-in problems
+### Files
 
-| Message | What to do |
+| Module | Role |
 | --- | --- |
-| "Google sign-in is not set up on the server yet." | The server has no Google client secret. The site owner must set `GOOGLE_CLIENT_SECRET` (see [web/README.md](web/README.md#google-sign-in-setup)). |
-| "Google sign-in did not finish. Please try again." | Start the terminal again. If it keeps happening, check that the callback address in the Google client matches the server address exactly. |
-| "This sign-in has expired. Start again." | The sign-in was not finished in time, or the server restarted or was redeployed while you were signing in. Start the terminal again. |
-| "Sign-in timed out." | The browser step wasn't finished in 5 minutes. Start the terminal again. |
-| The browser shows Google's "Access blocked" page | The app isn't published yet, and your Google account isn't a test user. Ask the site owner to publish it. |
-
-To sign out on this computer, delete the token file: `rm ~/.config/turtlebot3-playground/token`.
-
-See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
+| `claude_turtlebot3/node.py` | The ROS node. Publishes `/cmd_vel`, stores odometry and the latest scan. |
+| `claude_turtlebot3/server.py` | The MCP server that exposes the robot tools. |
+| `claude_turtlebot3/claude_client.py` | The terminal chat loop, with a 25-message window. |
+| `claude_turtlebot3/requirements.txt` | The three Python packages the chat needs (`anthropic`, `fastmcp`, `python-dotenv`). |
 
 ## Deploy to Render
 
-[`render.yaml`](render.yaml) describes the service: it installs `web/requirements.txt` and runs uvicorn behind Render's
+[`render.yaml`](render.yaml) describes the website service: it installs `web/requirements.txt` and runs uvicorn behind Render's
 proxy. Set these secrets in the Render dashboard:
 
 | Variable | Purpose |
@@ -160,45 +189,18 @@ browser ──► FastAPI/Starlette (web/app.py) ──► Claude Messages API (
 - `web/app.py` serves the page, runs the Claude tool loop in a worker thread, and streams events.
 - `web/static/` is the page: an RViz-style map, live telemetry, the topic console, and the chat. No build step.
 
-## ROS 2 package
-
-The same tools also control a real TurtleBot3 through ROS 2. The package lives in [`claude_turtlebot3/`](claude_turtlebot3/).
-
-Requires ROS 2 Jazzy and a TurtleBot3 publishing `/odom` and `/scan`.
-
-```bash
-source /opt/ros/jazzy/setup.bash
-colcon build --packages-select claude_turtlebot3
-source install/setup.bash
-colcon test --packages-select claude_turtlebot3
-```
-
-Chat with Claude, which drives the robot through the MCP server. Put `ANTHROPIC_API_KEY` in
-`claude_turtlebot3/.env`, or export it:
-
-```bash
-source /opt/ros/jazzy/setup.bash
-PYTHONPATH=$PWD/.venv/lib/python3.12/site-packages:$PYTHONPATH /usr/bin/python3 claude_turtlebot3/claude_client.py
-```
-
-| Module | Role |
-| --- | --- |
-| `claude_turtlebot3/node.py` | The ROS node. Publishes `/cmd_vel`, stores odometry and the latest scan. |
-| `claude_turtlebot3/server.py` | The MCP server that exposes the robot tools. |
-| `claude_turtlebot3/claude_client.py` | The terminal chat loop, with a 25-message window. |
-
 ## Tests
 
 ```bash
-pytest web/tests                 # simulator and tools; database tests are skipped without a database
+pytest web/tests                 # simulator, tools, and random maps; database tests are skipped without a database
 TEST_DATABASE_URL=postgresql://user:password@localhost/turtlebot3_test pytest web/tests   # everything
 pytest test                      # ROS package style checks (flake8, pep257)
 ```
 
 ## Limits and known gaps
 
-- **Simulation only.** The simulator is not Gazebo or ROS 2. It follows the same speed, stop and memory limits as the
-  real robot, and it simulates the lidar by ray casting against the walls.
+- **The website's simulator is not Gazebo or ROS 2.** It follows the same speed, stop and memory limits as the real
+  robot, and it simulates the lidar by ray casting against the walls. The ROS chat uses Gazebo or a real robot.
 - **Obstacles to the side are not checked** by the move tools, the same as the real robot.
 - **Chat history is kept in memory.** Restarting the server clears chat history and robot positions. Accounts, usage
   and subscriptions are stored in Postgres.

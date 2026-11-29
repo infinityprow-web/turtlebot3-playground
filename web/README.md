@@ -26,22 +26,6 @@ parent folder, which controls a real robot.
 Claude only controls the robot. Requests for anything else (rewriting a document, writing code) get a short reply
 and no movement.
 
-## Terminal chat
-
-`web/terminal.py` is a standalone terminal client. It needs only Python 3.8+ and httpx, and it contains no API key:
-
-```bash
-pip install httpx
-python terminal.py --site https://YOUR-PLAYGROUND-ADDRESS
-```
-
-It opens your browser to sign in with Google. When you finish there, it keeps a session token in
-`~/.config/turtlebot3-playground/token` (readable by you only). Messages go to the playground server, which makes the Claude calls with its own key, so
-the key never leaves the server. The same 25 free messages per 12 hours apply, and the same subscription unlocks
-unlimited chat.
-
-In the chat: `/world house|empty|random`, `/stop`, `/me`, and `/quit`.
-
 ## Accounts, limits, and subscriptions
 
 - Each signed-in account gets **25 chat messages per 12-hour window**. The page shows how many are left and when the
@@ -138,10 +122,8 @@ The model is set by `MODEL` in `app.py`. Each reply is capped at 1024 tokens.
 - `data/turtlebot3_house.json`: the House walls, extracted from the official model.
 - `scripts/extract_house.py`: regenerates that JSON. Run it with the path to `turtlebot3_house/model.sdf`.
 - `static/`: the page (`index.html`, `app.js`, `style.css`). No build step.
-- `terminal.py`: the standalone terminal client. Share this one file; it has no key.
 - `tests/test_sim.py`: tests for the simulator and tools.
 - `tests/test_access.py`: tests for the free window, sign-in, and the Stripe webhook (needs `TEST_DATABASE_URL`).
-- `tests/test_terminal.py`: the terminal's Google sign-in, end to end against the server (needs `TEST_DATABASE_URL`).
 - `tests/test_worlds.py`: the random maps: same seed gives the same map, the start is clear of walls, and every room is reachable.
 
 ## Credits
