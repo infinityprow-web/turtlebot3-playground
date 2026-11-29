@@ -25,7 +25,8 @@ load_dotenv(Path(__file__).resolve().parent / '.env')
 
 MODEL = 'claude-haiku-5-5'
 SERVER_SCRIPT = Path(__file__).resolve().parent / 'server.py'
-MESSAGE_LIMIT = 25  # messages allowed per window
+# Messages allowed per window. TB3_MESSAGE_LIMIT overrides it for testing (for example, the breaker/fixer loop).
+MESSAGE_LIMIT = int(os.environ.get('TB3_MESSAGE_LIMIT', '25'))
 WINDOW_S = 12 * 3600  # the window length: 12 hours
 USAGE_FILE = (
     Path(__file__).resolve().parent / '.chat_usage.json'

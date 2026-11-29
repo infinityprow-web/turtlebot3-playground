@@ -6,6 +6,7 @@
   const form = document.getElementById("form");
   const input = document.getElementById("input");
   const send = document.getElementById("send");
+  const stopChat = document.getElementById("stop-chat");
   const worldSelect = document.getElementById("world");
   const stopButton = document.getElementById("stop");
   const notice = document.getElementById("notice");
@@ -434,6 +435,8 @@
       addStep(`← ${event.output}`, event.is_error ? "result-error" : "result");
     } else if (event.type === "error") {
       addMessage(event.message, "error");
+    } else if (event.type === "cancelled") {
+      addMessage("Chat stopped. The robot has stopped too.", "system");
     }
   }
 
@@ -457,6 +460,11 @@
     }
   }
 
+  stopChat.addEventListener("click", () => {
+    stopChat.disabled = true;
+    fetch("/api/chat/cancel", { method: "POST" }).catch(() => showNotice("Could not reach the server to stop the chat."));
+  });
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input.value.trim();
@@ -467,6 +475,8 @@
     bubble = null;
     thinkingEl = null;
     send.disabled = true;
+    stopChat.disabled = false;
+    stopChat.hidden = false;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -493,6 +503,7 @@
       bubble = null;
       thinkingEl = null;
       send.disabled = false;
+      stopChat.hidden = true;
       input.focus();
       loadMe();
     }

@@ -71,6 +71,7 @@ class Robot:
         self.robot = SimRobot(WORLDS['house'])
         self.messages = []
         self.busy = False
+        self.cancel = threading.Event()  # set by "Stop chat" to end the reply in progress
         self.last_seen = time.time()
         self.lock = threading.Lock()  # guards busy
 
@@ -151,6 +152,10 @@ def _trim(messages):
     del messages[:cut]
 
 
+class ChatCancelled(Exception):
+    """Raised inside _run_chat when the visitor presses "Stop chat"."""
+
+
 def _run_chat(robot, text, events):
     """Worker thread: run the Claude tool loop and queue text, thinking and tool steps."""
     start = len(robot.messages)
@@ -159,6 +164,8 @@ def _run_chat(robot, text, events):
         robot.messages.append({'role': 'user', 'content': text})
         client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
         while True:
+            if robot.cancel.is_set():
+                raise ChatCancelled()
             kwargs = {
                 'model': MODEL,
                 'max_tokens': 1024,
@@ -173,12 +180,16 @@ def _run_chat(robot, text, events):
                 kwargs['thinking'] = {'type': 'enabled', 'budget_tokens': THINKING_BUDGET}
             with client.messages.stream(**kwargs) as stream:
                 for event in stream:
+                    if robot.cancel.is_set():
+                        break
                     if event.type != 'content_block_delta':
                         continue
                     if event.delta.type == 'text_delta':
                         events.put({'type': 'text', 'text': event.delta.text})
                     elif event.delta.type == 'thinking_delta':
                         events.put({'type': 'thinking', 'text': event.delta.thinking})
+                if robot.cancel.is_set():
+                    raise ChatCancelled()
                 response = stream.get_final_message()
             robot.messages.append({'role': 'assistant', 'content': response.content})
             if response.stop_reason != 'tool_use':
@@ -187,6 +198,8 @@ def _run_chat(robot, text, events):
             for block in response.content:
                 if block.type != 'tool_use':
                     continue
+                if robot.cancel.is_set():
+                    raise ChatCancelled()
                 call = f'{block.name} {json.dumps(block.input)}'
                 events.put({'type': 'tool_call', 'name': block.name, 'input': block.input})
                 robot.robot.log_topic(
@@ -216,6 +229,10 @@ def _run_chat(robot, text, events):
                     }
                 )
             robot.messages.append({'role': 'user', 'content': results})
+    except ChatCancelled:
+        del robot.messages[start:]  # drop the unfinished turn so the next message starts clean
+        robot.robot.stop()
+        events.put({'type': 'cancelled'})
     except Exception:
         log.exception('chat failed')
         del robot.messages[start:]  # drop the unfinished turn so the next message starts clean
@@ -429,6 +446,7 @@ async def chat(request):
         if robot.busy:
             return _json_error('Still answering your last message.', 409)
         robot.busy = True
+        robot.cancel.clear()
 
     events = queue.Queue()
     threading.Thread(target=_run_chat, args=(robot, text, events), daemon=True).start()
@@ -443,6 +461,20 @@ async def chat(request):
     return StreamingResponse(
         stream(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache'}
     )
+
+
+async def chat_cancel(request):
+    """Stop the reply in progress and the robot. Only the signed-in visitor's own robot is affected."""
+    user = current_user(request)
+    if user is None:
+        return _json_error('Sign in first.', 401)
+    robot = robot_for(user[0])
+    with robot.lock:
+        busy = robot.busy
+        if busy:
+            robot.cancel.set()
+    robot.robot.stop()
+    return JSONResponse({'ok': True, 'cancelled': busy})
 
 
 async def set_world(request):
@@ -541,6 +573,7 @@ app = Starlette(
         Route('/api/cli/begin', cli_begin, methods=['POST']),
         Route('/api/cli/poll', cli_poll),
         Route('/api/chat', chat, methods=['POST']),
+        Route('/api/chat/cancel', chat_cancel, methods=['POST']),
         Route('/api/world', set_world, methods=['POST']),
         Route('/api/stop', stop, methods=['POST']),
         Route('/api/billing/checkout', checkout, methods=['POST']),
