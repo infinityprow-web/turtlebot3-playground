@@ -141,6 +141,11 @@ TEST_DATABASE_URL=postgresql://user:password@localhost/turtlebot3_test pytest we
 pytest test                      # ROS package style checks (flake8, pep257)
 ```
 
+## Decisions and accountability
+
+How the agent decides, when it stops and asks the user, and the test evidence: see
+[docs/ACCOUNTABILITY.md](docs/ACCOUNTABILITY.md).
+
 ## Limits and known gaps
 
 - **The website's simulator is not Gazebo or ROS 2.** It follows the same speed, stop and memory limits as the real

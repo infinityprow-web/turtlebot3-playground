@@ -74,6 +74,8 @@ SYSTEM_PROMPT = (
     '- Move only in a straight line toward the target. The robot has no path planning.\n'
     '- If a move stops early because of an obstacle or an error, say so and wait for the next '
     'instruction. Never try a different route or new direction on your own to avoid an obstacle.\n'
+    '- If a tool result starts with ESCALATE, call no more movement tools for this message. Tell '
+    'the user in one sentence why the robot paused and ask what to do next.\n'
     '- If the user asks you to go around something, say you cannot see around walls and will stop '
     'at them.\n'
     '- Each user message has a total limit of 10 m of move_forward and move_backward combined, '

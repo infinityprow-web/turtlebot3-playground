@@ -36,6 +36,9 @@ TOPIC_LOG_MAX = 300
 TOPIC_SNAPSHOT = 60
 ODOM_LOG_PERIOD_S = 0.25
 SCAN_LOG_PERIOD_S = 0.5
+# After this many obstacle stops in one user message, motion tools refuse and ask for the user.
+ESCALATE_AFTER_STOPS = 2
+DECISIONS_MAX = 200
 
 # Names and types the page shows for the simulated ROS graph. They match the real bringup nodes.
 CMD_TOPIC = ('/cmd_vel', 'geometry_msgs/msg/TwistStamped', '/move_turtlebot3')
@@ -79,6 +82,32 @@ def _segment_distance(px, py, x1, y1, x2, y2):
     return math.hypot(px - (x1 + s * ex), py - (y1 + s * ey))
 
 
+DECISION_TYPES = ('done', 'obstacle_stop', 'limit_reached', 'escalated', 'stopped_by_user',
+                  'rejected', 'error')
+
+
+def classify(text):
+    """
+    Sort an action's result text into one of DECISION_TYPES.
+
+    The order matters: a result can mention a limit and an obstacle, and escalation wins over both.
+    """
+    lower = text.lower()
+    if 'escalate:' in lower:
+        return 'escalated'
+    if 'error: stopped' in lower:
+        return 'stopped_by_user'
+    if 'obstacle' in lower or 'hit a wall' in lower:
+        return 'obstacle_stop'
+    if 'limit' in lower:
+        return 'limit_reached'
+    if 'not moved' in lower or 'not driven' in lower or 'not turned' in lower:
+        return 'rejected'
+    if 'error' in lower:
+        return 'error'
+    return 'done'
+
+
 def _beam_degrees(center=None):
     """
     Beam angles in degrees relative to the heading, one degree apart.
@@ -118,6 +147,8 @@ class SimRobot:
         self.used_distance = 0.0  # per-message totals, reset by start_request
         self.used_time = 0.0
         self._motion_elapsed = 0.0  # simulated seconds of the drive or turn in progress
+        self.stops_this_message = 0  # obstacle stops since start_request, for escalation
+        self.decisions = deque(maxlen=DECISIONS_MAX)  # typed record of every action's outcome
 
     # --- simulated ROS messages -------------------------------------------------
 
@@ -335,12 +366,29 @@ class SimRobot:
         with self.motion_lock:
             self.used_distance = 0.0
             self.used_time = 0.0
+            self.stops_this_message = 0
+
+    def escalation(self):
+        """Return an ESCALATE message if motion should wait for the user, else None."""
+        if self.stops_this_message >= ESCALATE_AFTER_STOPS:
+            return (
+                f'ESCALATE: obstacles stopped the robot {self.stops_this_message} times in this '
+                'message, so it will not move again until the user gives a new instruction'
+            )
+        return None
+
+    def _count_stop(self, result):
+        if classify(result) == 'obstacle_stop':
+            self.stops_this_message += 1
 
     def move_limited(self, distance, direction):
         """Move like `move`, clamped to the distance left of this message's total."""
         if distance < 0.005:
             return f'not moved: distance {distance} m is too short (minimum 0.005 m)'
         with self.motion_lock:
+            escalate = self.escalation()
+            if escalate:
+                return escalate
             try:
                 requested = distance
                 distance = min(distance, MAX_TOTAL_DISTANCE_M - self.used_distance)
@@ -352,6 +400,7 @@ class SimRobot:
                 start_x, start_y, _ = self._current_pose()
                 try:
                     result = self._move(distance, direction)
+                    self._count_stop(result)
                 finally:
                     x, y, _ = self._current_pose()
                     traveled = math.hypot(x - start_x, y - start_y)
@@ -371,6 +420,9 @@ class SimRobot:
         if duration < 0.005:
             return f'not driven: duration {duration} s is too short (minimum 0.005 s)'
         with self.motion_lock:
+            escalate = self.escalation() if linear else None
+            if escalate:
+                return escalate
             try:
                 allowed = max(0.0, min(duration, MAX_TOTAL_TIME_S - self.used_time))
                 if allowed < 0.005:
@@ -381,6 +433,7 @@ class SimRobot:
                 self._motion_elapsed = 0.0
                 try:
                     result = self._drive(linear, angular, allowed, sector_center)
+                    self._count_stop(result)
                 finally:
                     self.used_time += min(allowed, self._motion_elapsed)
             finally:
@@ -449,6 +502,7 @@ class SimRobot:
         with self.state_lock:
             self.visited.add(_cell(*self._rel(self.x, self.y)))
             self.events.append(text)
+            self.decisions.append({'action': text.split(':', 1)[0], 'decision': classify(text)})
         return text
 
     def memory(self):
@@ -463,6 +517,7 @@ class SimRobot:
                 'visited_m': to_m(self.visited),
                 'blocked_m': to_m(self.blocked),
                 'events': list(self.events),
+                'decisions': list(self.decisions),
             }
 
     def reset_memory(self):
@@ -470,6 +525,7 @@ class SimRobot:
             self.visited.clear()
             self.blocked.clear()
             self.events.clear()
+            self.decisions.clear()
         return 'memory cleared'
 
     def snapshot(self):
