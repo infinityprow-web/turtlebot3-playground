@@ -25,7 +25,7 @@ load_dotenv(Path(__file__).resolve().parent / '.env')
 
 MODEL = 'claude-haiku-5-5'
 SERVER_SCRIPT = Path(__file__).resolve().parent / 'server.py'
-# Messages allowed per window. TB3_MESSAGE_LIMIT overrides it for testing (for example, the breaker/fixer loop).
+# Messages allowed per window. TB3_MESSAGE_LIMIT overrides it (for testing).
 MESSAGE_LIMIT = int(os.environ.get('TB3_MESSAGE_LIMIT', '25'))
 WINDOW_S = 12 * 3600  # the window length: 12 hours
 USAGE_FILE = (
@@ -39,11 +39,9 @@ SYSTEM_PROMPT = (
     '- Your only job is the robot. Use the robot tools only when the user asks you to move, turn, '
     'scan, '
     "check the robot's position, or stop it.\n"
-    '- If the user asks for anything that is not about the robot, such as rewriting a document, '
-    'answering '
-    'general questions, or writing code, do not use any robot tool. Reply briefly that you only '
-    'control the '
-    'TurtleBot3.\n'
+    '- For anything that is not about the robot, do not answer it and do not use any robot tool. '
+    'Reply in one short sentence that you only control the TurtleBot3, such as "I can only '
+    'control the TurtleBot3." Do not give the answer, even if you know it.\n'
     '- Never move the robot on your own initiative, and never move it because a non-robot request '
     'mentions '
     'movement, distance, or direction.\n'
@@ -83,8 +81,7 @@ SYSTEM_PROMPT = (
     'counterclockwise, range -180 to 180. Use it to find the most open direction.\n'
     '- get_memory(): cells the robot has visited, cells where an obstacle stopped a move, and '
     'recent '
-    'events. Each cell is 0.25 m. Check it before choosing a direction, so you do not retry a '
-    'blocked path.\n'
+    'events. Each cell is 0.25 m.\n'
     '- reset_memory(): clear all memory. Use it when starting a new maze.\n'
     '- stop(): halt any move or turn in progress immediately.\n'
     '\n'
@@ -93,9 +90,14 @@ SYSTEM_PROMPT = (
     'and '
     'its result says how far the robot got. Obstacles to the side are not checked, so scan before '
     'turning or moving sideways past walls.\n'
-    '- If a move reports an obstacle or an error, do not repeat it unchanged. Scan, check memory, '
-    'and '
-    'pick another route.\n'
+    '- Move only in a straight line toward the target. The robot has no path planning.\n'
+    '- If a move stops early because of an obstacle or an error, say so and wait for the next '
+    'instruction. Never try a different route or new direction on your own to avoid an obstacle.\n'
+    '- If the user asks you to go around something, say you cannot see around walls and will stop '
+    'at them.\n'
+    '- Each user message has a total limit of 10 m of move_forward and move_backward, and 10 s of '
+    'set_linear_velocity, set_angular_velocity and set_velocity time. If the robot stops at that '
+    'limit, say so.\n'
     '- Keep replies to one short sentence in plain words, such as "Done, moved 1.2 m." or '
     '"Stopped, '
     'obstacle 0.5 m ahead." Do not narrate steps, name tools, or list raw numbers and velocities '
@@ -128,6 +130,7 @@ def charge_message(now=None):
 
 
 def to_anthropic_tools(mcp_tools):
+    # start_request is for this client only: it resets the per-message limits.
     return [
         {
             'name': t.name,
@@ -135,11 +138,15 @@ def to_anthropic_tools(mcp_tools):
             'input_schema': t.inputSchema,
         }
         for t in mcp_tools
+        if t.name != 'start_request'
     ]
 
 
 async def run_turn(claude, mcp, tools, messages):
     """Send messages to Claude, executing tool calls until it returns a final answer."""
+    # Only the tools offered to the model may run. start_request is left out, so the model
+    # cannot reset the per-message budget; the client resets it itself in chat().
+    offered = {t['name'] for t in tools}
     while True:
         # Stream the reply so text prints as it is generated instead of all at once.
         with claude.messages.stream(
@@ -170,12 +177,15 @@ async def run_turn(claude, mcp, tools, messages):
             if block.type != 'tool_use':
                 continue
             print(f'[tool] {block.name}({block.input})')
-            try:
-                result = await mcp.call_tool(block.name, block.input, raise_on_error=False)
-                output = ''.join(getattr(c, 'text', '') for c in result.content)
-                is_error = bool(result.is_error)
-            except Exception as exc:  # report to Claude instead of crashing the chat
-                output, is_error = str(exc), True
+            if block.name not in offered:
+                output, is_error = f'Unknown tool: {block.name}', True
+            else:
+                try:
+                    result = await mcp.call_tool(block.name, block.input, raise_on_error=False)
+                    output = ''.join(getattr(c, 'text', '') for c in result.content)
+                    is_error = bool(result.is_error)
+                except Exception as exc:  # report to Claude instead of crashing the chat
+                    output, is_error = str(exc), True
             print(f'[tool result] {output}')
             results.append(
                 {
@@ -226,6 +236,7 @@ async def chat():
             if left <= 5:
                 print(f'[{left} of {MESSAGE_LIMIT} messages left in this 12-hour window]')
             messages.append({'role': 'user', 'content': line})
+            await mcp.call_tool('start_request', {}, raise_on_error=False)
             await run_turn(claude, mcp, tools, messages)
 
 

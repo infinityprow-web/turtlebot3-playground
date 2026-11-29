@@ -1,5 +1,6 @@
 import math
 import threading
+import time
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -10,9 +11,30 @@ import rclpy
 MAX_DISTANCE_M = 10.0
 LIDAR_RANGE_M = 3.5  # the lidar cannot see farther, so long moves are split into segments
 STOP_MARGIN_M = 0.3  # stop this far short of anything seen in the direction of travel
+MAX_TOTAL_DISTANCE_M = 10.0  # move_forward and move_backward combined, per user message
+MAX_TOTAL_TIME_S = 10.0  # drive duration of the set_* tools combined, per user message
 
 mcp = FastMCP('turtlebot3')
 robot = None
+_budget = {'distance': 0.0, 'time': 0.0}  # used so far for the current user message
+
+
+def _drive_limited(linear, angular, duration, sector):
+    """Run a timed drive, cut short if this message has used up its drive-time total."""
+    allowed = max(0.0, min(duration, MAX_TOTAL_TIME_S - _budget['time']))
+    if allowed < 0.005:
+        return f'not driven: reached the {MAX_TOTAL_TIME_S} s drive time limit for this message'
+    # robot.drive reports only text, so measure the time actually driven (a stop or obstacle
+    # cuts it short).
+    start = time.monotonic()
+    result = robot.drive(linear, angular, allowed, sector, STOP_MARGIN_M)
+    _budget['time'] += min(allowed, time.monotonic() - start)
+    if duration - allowed > 0.005:
+        result += (
+            f'; stopped at the {MAX_TOTAL_TIME_S} s total drive time limit for this message '
+            f'({duration - allowed:.2f} s of the request not done)'
+        )
+    return result
 
 
 def _record(text):
@@ -35,6 +57,10 @@ def _segmented_move(distance, direction, sector_center):
         if error:
             return error
         startx, starty = robot.pose_x, robot.pose_y
+        requested = distance
+        distance = min(distance, MAX_TOTAL_DISTANCE_M - _budget['distance'])
+        if distance < 0.005:
+            return f'Not moved: reached the {MAX_TOTAL_DISTANCE_M} m distance limit this message'
         travelled = 0.0
         while distance - travelled > 0.005:
             ranges = robot.ranges_in_sector(sector_center)
@@ -53,13 +79,20 @@ def _segmented_move(distance, direction, sector_center):
                 return f'Stopped after {travelled:.2f} m: obstacle {min(seen):.2f} m away'
 
             result = robot.move_forward(segment, direction)
-            if result.startswith('Error'):
-                return result
             # Measure from odometry, not from the requested segments: each segment can end up to
             # 0.005 m
             # short, and adding the requested lengths would let those errors build up over a long
             # move.
-            travelled = math.hypot(robot.pose_x - startx, robot.pose_y - starty)
+            moved = math.hypot(robot.pose_x - startx, robot.pose_y - starty)
+            _budget['distance'] += moved - travelled
+            travelled = moved
+            if result.startswith('Error'):
+                return result
+        if requested - distance > 0.005:
+            return (
+                f'moved {travelled:.2f} m of {requested:.2f} m; stopped at the '
+                f'{MAX_TOTAL_DISTANCE_M} m total distance limit for this message'
+            )
         return f'moved {travelled:.2f} m of {distance:.2f} m'
 
 
@@ -141,7 +174,7 @@ def set_linear_velocity(
 ) -> str:
     robot.clear_stop()
     sector = 0.0 if velocity >= 0 else math.pi
-    result = robot.drive(velocity, 0.0, duration, sector, STOP_MARGIN_M)
+    result = _drive_limited(velocity, 0.0, duration, sector)
     return _record(f'set_linear_velocity {velocity} m/s for {duration} s: {result}')
 
 
@@ -169,7 +202,7 @@ def set_angular_velocity(
     ],
 ) -> str:
     robot.clear_stop()
-    result = robot.drive(0.0, velocity, duration, 0.0, STOP_MARGIN_M)
+    result = _drive_limited(0.0, velocity, duration, 0.0)
     return _record(f'set_angular_velocity {velocity} rad/s for {duration} s: {result}')
 
 
@@ -211,7 +244,7 @@ def set_velocity(
 ) -> str:
     robot.clear_stop()
     sector = 0.0 if linear >= 0 else math.pi
-    result = robot.drive(linear, angular, duration, sector, STOP_MARGIN_M)
+    result = _drive_limited(linear, angular, duration, sector)
     return _record(
         f'set_velocity linear {linear} m/s, angular {angular} rad/s for {duration} s: {result}'
     )
@@ -239,9 +272,7 @@ def turn_robot(
         'Get what the TurtleBot3 has already done and seen, in odom-frame meters from where it '
         'started. Returns visited_m (cells the robot has been in), blocked_m (cells where an '
         'obstacle '
-        'stopped a move), and events (recent moves and turns with their results). Check this '
-        'before '
-        'choosing a direction in a maze, so you do not retry a blocked path.'
+        'stopped a move), and events (recent moves and turns with their results).'
     ),
 )
 def get_memory() -> dict:
@@ -257,6 +288,18 @@ def get_memory() -> dict:
 )
 def reset_memory() -> str:
     return robot.reset_memory()
+
+
+@mcp.tool(
+    name='start_request',
+    description='Reset the per-message distance and drive-time totals. Called by the chat client, '
+    'not by Claude.',
+)
+def start_request() -> str:
+    with robot.motion_lock:
+        _budget['distance'] = 0.0
+        _budget['time'] = 0.0
+    return 'limits reset'
 
 
 @mcp.tool(

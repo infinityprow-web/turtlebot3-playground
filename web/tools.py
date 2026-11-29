@@ -34,47 +34,69 @@ TOOL_SPECS = [
     {
         'name': 'move_forward',
         'description': (
-            'Move the robot forward a distance in meters. It stops within 0.005 m of the target. '
-            f'It scans the 60 degrees in front and stops {STOP_MARGIN_M} m short of any obstacle, '
-            'so it reports how far it got.'
+            'Move the TurtleBot3 forward a distance in meters. It stops within 0.005 m of the '
+            'target. '
+            'Before every segment it scans the 60 degrees in front and stops '
+            f'{STOP_MARGIN_M} m short of any obstacle, so it reports how far it got. '
+            f'Distances above {MAX_DISTANCE_M} m are rejected.'
         ),
         'input_schema': _schema(
-            {'distance': _num('Meters to move forward.', 0.01, MAX_DISTANCE_M)}, ['distance']
+            {
+                'distance': _num(
+                    'Distance in meters to move forward. Must be positive.',
+                    0.01,
+                    MAX_DISTANCE_M,
+                )
+            },
+            ['distance'],
         ),
     },
     {
         'name': 'move_backward',
         'description': (
-            'Move the robot backward a distance in meters. It scans the 60 degrees behind and '
-            'stops '
-            f'{STOP_MARGIN_M} m short of any obstacle, so it reports how far it got.'
+            'Move the TurtleBot3 backward a distance in meters. It stops within 0.005 m of the '
+            'target. '
+            'Before every segment it scans the 60 degrees behind and stops '
+            f'{STOP_MARGIN_M} m short of any obstacle, so it reports how far it got. '
+            f'Distances above {MAX_DISTANCE_M} m are rejected.'
         ),
         'input_schema': _schema(
-            {'distance': _num('Meters to move backward.', 0.01, MAX_DISTANCE_M)}, ['distance']
+            {
+                'distance': _num(
+                    'Distance in meters to move backward. Must be positive.',
+                    0.01,
+                    MAX_DISTANCE_M,
+                )
+            },
+            ['distance'],
         ),
     },
     {
         'name': 'turn_robot',
         'description': (
-            'Turn the robot in place to an absolute heading in radians. 0 is the heading it had '
-            'at the start. '
-            'Positive is counterclockwise. Call get_pose first if you need a relative turn.'
+            'Turn the TurtleBot3 in place to an absolute heading, in radians. '
+            'Positive is counterclockwise.'
         ),
-        'input_schema': _schema({'angle': _num('Heading to turn to, in radians.')}, ['angle']),
+        'input_schema': _schema(
+            {'angle': _num('Heading to turn to, in radians. Wrapped to [-pi, pi].')},
+            ['angle'],
+        ),
     },
     {
         'name': 'set_linear_velocity',
         'description': (
-            'Drive at a constant speed for a number of seconds, then stop. Positive velocity is '
-            'forward, '
-            f'negative is backward. Speed is limited to {MAX_LINEAR_MPS} m/s and time to '
-            f'{MAX_DURATION_S} s. '
-            f'It stops {STOP_MARGIN_M} m short of obstacles in the direction of travel.'
+            'Drive the TurtleBot3 at a constant linear velocity for a duration, then stop. '
+            'Positive '
+            'is forward, '
+            f'negative is backward. Speed is limited to {MAX_LINEAR_MPS} m/s and duration to '
+            f'{MAX_DURATION_S} s. It scans the 60 degrees in the direction of travel and stops '
+            f'{STOP_MARGIN_M} m short of any obstacle, so it reports how far it got. '
+            'Use move_forward or move_backward when you know the distance.'
         ),
         'input_schema': _schema(
             {
                 'velocity': _num(
-                    'Speed in m/s. Positive is forward, negative is backward.',
+                    'Linear velocity in m/s. Positive is forward, negative is backward.',
                     -MAX_LINEAR_MPS,
                     MAX_LINEAR_MPS,
                 ),
@@ -86,15 +108,16 @@ TOOL_SPECS = [
     {
         'name': 'set_angular_velocity',
         'description': (
-            'Spin in place at a constant rate for a number of seconds, then stop. Positive is '
-            'counterclockwise. '
-            f'Rate is limited to {MAX_ANGULAR_RPS} rad/s and time to {MAX_DURATION_S} s. No '
-            f'obstacle check.'
+            'Spin the TurtleBot3 in place at a constant angular velocity for a duration, then '
+            'stop. '
+            'Positive is counterclockwise. '
+            f'Speed is limited to {MAX_ANGULAR_RPS} rad/s and duration to {MAX_DURATION_S} s. '
+            'It does not check for obstacles. Use turn_robot to reach a heading.'
         ),
         'input_schema': _schema(
             {
                 'velocity': _num(
-                    'Rate in rad/s. Positive is counterclockwise.',
+                    'Angular velocity in rad/s. Positive is counterclockwise.',
                     -MAX_ANGULAR_RPS,
                     MAX_ANGULAR_RPS,
                 ),
@@ -106,19 +129,24 @@ TOOL_SPECS = [
     {
         'name': 'set_velocity',
         'description': (
-            'Drive with linear and angular velocity at the same time, for a number of seconds, '
+            'Drive the TurtleBot3 with linear and angular velocity at the same time, for a '
+            'duration, '
             'then stop. '
-            'Use this for circles and arcs, where both must act together.'
+            'Use this for curved paths such as circles, where both velocities must act together. '
+            f'Linear speed is limited to {MAX_LINEAR_MPS} m/s, angular speed to {MAX_ANGULAR_RPS} '
+            f'rad/s, and duration to {MAX_DURATION_S} s. When moving forward or backward it stops '
+            f'{STOP_MARGIN_M} m short of any obstacle in the direction of travel, and reports how '
+            'far it got.'
         ),
         'input_schema': _schema(
             {
                 'linear': _num(
-                    'Speed in m/s. Positive is forward, negative is backward.',
+                    'Linear velocity in m/s. Positive is forward, negative is backward.',
                     -MAX_LINEAR_MPS,
                     MAX_LINEAR_MPS,
                 ),
                 'angular': _num(
-                    'Rate in rad/s. Positive is counterclockwise.',
+                    'Angular velocity in rad/s. Positive is counterclockwise.',
                     -MAX_ANGULAR_RPS,
                     MAX_ANGULAR_RPS,
                 ),
@@ -129,48 +157,56 @@ TOOL_SPECS = [
     },
     {
         'name': 'stop',
-        'description': 'Stop the robot immediately, cancelling any move or turn in progress.',
+        'description': 'Stop the TurtleBot3 immediately, cancelling any move or turn in progress.',
         'input_schema': _schema({}, []),
     },
     {
         'name': 'get_pose',
         'description': (
-            "Get the robot's position in meters (x, y) and heading in radians, measured from "
-            'where it started. '
-            'Positive heading is counterclockwise.'
+            "Get the TurtleBot3's current position in meters (x, y) and heading in radians, from "
+            'odometry. Positive heading is counterclockwise. Use this before turn_robot.'
         ),
         'input_schema': _schema({}, []),
     },
     {
         'name': 'scan_front',
         'description': (
-            'Scan the lidar for the 60 degrees directly in front, ordered right edge to left '
-            'edge. '
-            'Each value is a distance in meters, or null if nothing is within 3.5 m.'
+            'Scan the lidar for obstacles in the 60 degrees directly in front of the TurtleBot3 '
+            '(30 degrees to each side of straight ahead). Returns one distance in meters per '
+            'lidar '
+            'beam in that sector, ordered from the right edge to the left edge. '
+            "The lidar's range is 0.12 m to 3.5 m; a beam with no return (nothing within 3.5 m) "
+            'is '
+            'null. Call this before move_forward.'
         ),
         'input_schema': _schema({}, []),
     },
     {
         'name': 'scan_360',
         'description': (
-            'Scan the lidar all the way around. Returns [angle_deg, distance_m] pairs. angle_deg '
-            'is 0 straight '
-            'ahead, positive counterclockwise, from -180 to 179. distance_m is null beyond 3.5 m.'
+            'Scan the lidar all the way around the TurtleBot3. Returns one '
+            '[angle_deg, distance_m] '
+            'pair per lidar beam. angle_deg is 0 straight ahead, positive counterclockwise, from '
+            "-180 to 180. distance_m is null where nothing is within the lidar's 3.5 m range. "
+            'Use this to find the most open direction before turning.'
         ),
         'input_schema': _schema({}, []),
     },
     {
         'name': 'get_memory',
         'description': (
-            'Get what the robot has visited and where it was blocked, in meters from its start, '
-            'plus recent '
-            'actions. Check this before choosing a direction, so you do not retry a blocked path.'
+            'Get what the TurtleBot3 has already done and seen, in odom-frame meters from where '
+            'it '
+            'started. Returns visited_m (cells the robot has been in), blocked_m (cells where an '
+            'obstacle stopped a move), and events (recent moves and turns with their results).'
         ),
         'input_schema': _schema({}, []),
     },
     {
         'name': 'reset_memory',
-        'description': 'Forget all visited cells, blocked cells, and recent actions.',
+        'description': (
+            'Forget all visited cells, blocked cells, and events. Use when starting a new maze.'
+        ),
         'input_schema': _schema({}, []),
     },
 ]
