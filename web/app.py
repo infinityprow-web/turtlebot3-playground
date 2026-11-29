@@ -38,7 +38,7 @@ from .db import FREE_MESSAGES_PER_WINDOW, Store, utc_now
 from .prompt import SYSTEM_PROMPT
 from .sim import SimRobot
 from .tools import call_tool, TOOL_SPECS
-from .worlds import WORLDS
+from .worlds import random_world, WORLDS
 
 load_dotenv(Path(__file__).resolve().parent / '.env')
 
@@ -454,14 +454,19 @@ async def set_world(request):
     except ValueError:
         return _json_error('bad request', 400)
     world_id = body.get('world')
-    if world_id not in WORLDS:
+    if world_id == 'random':
+        # a new seed each time, so every press of "New map" gives a different map
+        world = random_world(secrets.randbelow(10 ** 9))
+    elif world_id in WORLDS:
+        world = WORLDS[world_id]
+    else:
         return _json_error('bad request', 400)
     robot = robot_for(user[0])
     with robot.lock:
         if robot.busy:
             return _json_error('Wait for the robot to finish first.', 409)
         robot.robot.stop()
-        robot.robot = SimRobot(WORLDS[world_id])
+        robot.robot = SimRobot(world)
         robot.messages = []
     return JSONResponse(robot.robot.snapshot())
 

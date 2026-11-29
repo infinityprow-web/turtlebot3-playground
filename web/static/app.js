@@ -510,7 +510,7 @@
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         showNotice(body.error || "Could not change the world.");
-        worldSelect.value = state ? state.world : "house";
+        worldSelect.value = state ? shownWorld(state.world) : "house";
         return;
       }
       state = await res.json();
@@ -527,6 +527,16 @@
     }
   });
 
+  // A random map has its own key (random-<seed>), but the drop-down shows one "Random map" option.
+  function shownWorld(key) {
+    return key.startsWith("random-") ? "random" : key;
+  }
+
+  document.getElementById("new-map").addEventListener("click", () => {
+    worldSelect.value = "random";
+    worldSelect.dispatchEvent(new Event("change"));
+  });
+
   stopButton.addEventListener("click", () => {
     fetch("/api/stop", { method: "POST" }).catch(() => showNotice("Could not reach the server to stop the robot."));
   });
@@ -541,7 +551,7 @@
       const res = await fetch("/api/state");
       if (res.ok) {
         state = await res.json();
-        if (worldSelect.value !== state.world) worldSelect.value = state.world;
+        if (worldSelect.value !== shownWorld(state.world)) worldSelect.value = shownWorld(state.world);
         renderTopics(state.topics || []);
         updateTelemetry();
         draw();
