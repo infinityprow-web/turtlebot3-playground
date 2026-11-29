@@ -159,6 +159,16 @@ How the agent decides, when it stops and asks the user, and the test evidence: s
 The worlds and the House walls come from the TurtleBot3 simulations by ROBOTIS,
 [turtlebot3_simulations](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under Apache-2.0.
 
+Main libraries: [anthropic](https://pypi.org/project/anthropic/) (Claude API),
+[fastmcp](https://pypi.org/project/fastmcp/) (MCP server), [starlette](https://www.starlette.io/) (website),
+`rclpy` (ROS 2). See `web/requirements.txt` and `claude_turtlebot3/requirements.txt` for the full lists.
+
+**AI assistance:** this project was built with help from Claude Code (Anthropic). At runtime, Claude chooses the robot
+tools; the safety rules (stop margin, limits, escalation) are plain code.
+
+**Timeline:** the repository was started on Nov 27, 2026. [docs/BUILD_TRAIL.md](docs/BUILD_TRAIL.md) lists what was
+built when.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
