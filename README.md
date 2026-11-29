@@ -53,7 +53,7 @@ Create `~/claude_ws/src/claude_turtlebot3/claude_turtlebot3/.env` with this line
 https://console.anthropic.com:
 
 ```
-ANTHROPIC_API_KEY=your-key-here
+API_KEY="your-key-here"
 ```
 
 The file is git-ignored, so it stays on your computer.
