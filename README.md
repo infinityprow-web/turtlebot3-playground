@@ -76,8 +76,18 @@ for the one-time Google sign-in.
    python3 -m pip install httpx
    ```
 
-   On Ubuntu, if pip refuses with "externally-managed-environment", run
-   `python3 -m pip install --user --break-system-packages httpx` instead.
+   On Ubuntu 24.04 and newer this fails with `error: externally-managed-environment`. Install with:
+
+   ```bash
+   python3 -m pip install --user --break-system-packages httpx
+   ```
+
+   Or use a virtual environment, and run the chat with its Python:
+
+   ```bash
+   python3 -m venv ~/tb3 && ~/tb3/bin/pip install httpx
+   ~/tb3/bin/python web/terminal.py --site https://turtlebot3-playground.onrender.com
+   ```
 
 2. **Start the chat.** To use the live site:
 
@@ -110,7 +120,7 @@ for the one-time Google sign-in.
 | --- | --- |
 | "Google sign-in is not set up on the server yet." | The server has no Google client secret. The site owner must set `GOOGLE_CLIENT_SECRET` (see [web/README.md](web/README.md#google-sign-in-setup)). |
 | "Google sign-in did not finish. Please try again." | Start the terminal again. If it keeps happening, check that the callback address in the Google client matches the server address exactly. |
-| "This sign-in has expired. Start again." | The browser step took more than 10 minutes. Start the terminal again. |
+| "This sign-in has expired. Start again." | The sign-in was not finished in time, or the server restarted or was redeployed while you were signing in. Start the terminal again. |
 | "Sign-in timed out." | The browser step wasn't finished in 5 minutes. Start the terminal again. |
 | The browser shows Google's "Access blocked" page | The app isn't published yet, and your Google account isn't a test user. Ask the site owner to publish it. |
 
