@@ -144,7 +144,7 @@ pytest test                      # ROS package style checks (flake8, pep257)
 ## Decisions and accountability
 
 How the agent decides, when it stops and asks the user, and the test evidence: see
-[docs/ACCOUNTABILITY.md](docs/ACCOUNTABILITY.md).
+[docs/ACCOUNTABILITY.md](docs/ACCOUNTABILITY.md). How it was built: [docs/BUILD_TRAIL.md](docs/BUILD_TRAIL.md).
 
 ## Limits and known gaps
 
