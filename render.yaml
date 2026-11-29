@@ -20,9 +20,9 @@ services:
           property: connectionString
       - key: PUBLIC_BASE_URL
         sync: false
-      - key: RESEND_API_KEY
+      - key: GOOGLE_CLIENT_ID
         sync: false
-      - key: EMAIL_FROM
+      - key: GOOGLE_CLIENT_SECRET
         sync: false
       - key: STRIPE_SECRET_KEY
         sync: false

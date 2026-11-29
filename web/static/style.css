@@ -276,6 +276,16 @@ canvas {
 .card p { margin: 4px 0 10px; }
 .card form { display: flex; gap: 8px; flex-wrap: wrap; }
 .card input { flex: 1; min-width: 200px; }
+.signin-link {
+  display: inline-block;
+  padding: 8px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-decoration: none;
+}
+.signin-link:hover { border-color: var(--accent); }
 .muted { color: var(--muted); }
 .meter { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
 [hidden] { display: none !important; }

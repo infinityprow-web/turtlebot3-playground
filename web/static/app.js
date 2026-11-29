@@ -11,9 +11,6 @@
   const notice = document.getElementById("notice");
   const account = document.getElementById("account");
   const signin = document.getElementById("signin");
-  const signinForm = document.getElementById("signin-form");
-  const emailInput = document.getElementById("email");
-  const signinNote = document.getElementById("signin-note");
   const paywall = document.getElementById("paywall");
   const paywallText = document.getElementById("paywall-text");
   const subscribe = document.getElementById("subscribe");
@@ -372,23 +369,6 @@
     await loadMe();
   }
 
-  signinForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    signinNote.hidden = true;
-    try {
-      const res = await fetch("/api/auth/request", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: emailInput.value }),
-      });
-      const body = await res.json().catch(() => ({}));
-      signinNote.textContent = res.ok ? body.message : body.error || "Could not send the link.";
-    } catch (_) {
-      signinNote.textContent = "Could not reach the server. Try again.";
-    }
-    signinNote.hidden = false;
-  });
-
   subscribe.addEventListener("click", async () => {
     try {
       const res = await fetch("/api/billing/checkout", { method: "POST" });
@@ -572,7 +552,8 @@
   }
 
   const params = new URLSearchParams(window.location.search);
-  if (params.get("auth") === "expired") showNotice("That sign-in link has expired or was already used. Request a new one.");
+  if (params.get("auth") === "failed") showNotice("Google sign-in did not finish. Please try again.");
+  if (params.get("auth") === "unavailable") showNotice("Google sign-in is not set up on this server yet.");
   if (params.get("billing") === "success") showNotice("Thanks! Your subscription is active.");
   if (params.get("billing") === "cancel") showNotice("Checkout was cancelled. You can subscribe any time.");
 

@@ -60,12 +60,8 @@
     <section class="side" aria-label="Chat with Claude">
       <div id="signin" class="card" hidden>
         <h2>Sign in to chat</h2>
-        <p class="muted">Enter your email and we will send a one-time sign-in link. No password needed.</p>
-        <form id="signin-form">
-          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
-          <button type="submit">Email me a link</button>
-        </form>
-        <p id="signin-note" class="notice" hidden></p>
+        <p class="muted">Sign in with your Google account to chat with the robot.</p>
+        <a class="signin-link" href="/api/auth/google/start">Sign in with Google</a>
       </div>
 
       <div id="paywall" class="card" hidden>

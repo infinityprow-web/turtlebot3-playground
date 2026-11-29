@@ -27,11 +27,11 @@ plain words, using the same topics and messages a real TurtleBot3 uses.
   live bars and readings.
 - **See the reasoning.** The chat shows Claude's text and each tool call and result as they happen. Optional extended
   thinking streams the model's reasoning too.
-- **Accounts and subscriptions.** Email sign-in (no password), a free tier, and a Stripe subscription for unlimited chat.
+- **Accounts and subscriptions.** Google sign-in (no password to manage), a free tier, and a Stripe subscription for unlimited chat.
 
 ## Pricing
 
-- Sign in with your email. We send a one-time link, so there is no password to remember.
+- Sign in with your Google account. The site never sees your Google password.
 - Each account gets **25 free chat messages every 12 hours**. The page shows how many are left and when they refill.
 - **Subscribe** through Stripe for unlimited chat. Card details are entered only on Stripe's pages, and the site never
   stores them.
@@ -53,12 +53,43 @@ You need Python 3.12, a Postgres database, and an Anthropic API key.
 pip install -r web/requirements.txt
 export DATABASE_URL=postgresql://user:password@localhost/turtlebot3
 export ANTHROPIC_API_KEY=your-key-here
-export PRINT_LOGIN_LINKS=1          # prints sign-in codes in the terminal instead of emailing them
+export GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com      # see web/README.md, Google sign-in setup
+export GOOGLE_CLIENT_SECRET=your-client-secret
 uvicorn web.app:app --port 8000
 ```
 
-Open <http://localhost:8000>. To chat from a terminal instead, run `python web/terminal.py` in a second window. The
-terminal client needs only `httpx` and holds no API key.
+Open <http://localhost:8000>, or chat from a terminal instead (see below).
+
+## Chat from the terminal
+
+The terminal client talks to the playground server, which makes the Claude calls. It holds no API key and needs only
+Python and `httpx`.
+
+From the project folder, install `httpx` once:
+
+```bash
+python3 -m pip install httpx
+```
+
+Then chat with the live site:
+
+```bash
+python3 web/terminal.py --site https://turtlebot3-playground.onrender.com
+```
+
+Or with a local server running (see Quick start above), run it with no `--site`. It defaults to `http://localhost:8000`.
+
+Your browser opens to sign in with Google. When you finish there, the terminal saves your session token in
+`~/.config/turtlebot3-playground/token`, so you won't need to sign in again on this machine.
+
+Commands inside the chat:
+
+| Command | Action |
+| --- | --- |
+| `/world house` or `/world empty` | Switch worlds (this resets the robot and your chat) |
+| `/stop` | Stop the robot |
+| `/me` | Show how many messages you have left |
+| `/quit` | Leave (Ctrl-D also works) |
 
 See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
 
@@ -71,8 +102,8 @@ proxy. Set these secrets in the Render dashboard:
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude API key (server-side only) |
 | `DATABASE_URL` | Postgres connection string |
-| `PUBLIC_BASE_URL` | Your public address, used in sign-in links and Stripe return pages |
-| `RESEND_API_KEY`, `EMAIL_FROM` | Sends sign-in emails |
+| `PUBLIC_BASE_URL` | Your public address, used for the Google return address and Stripe return pages |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in (see `web/README.md`) |
 | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Subscriptions |
 
 ## Architecture

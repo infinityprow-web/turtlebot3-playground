@@ -13,7 +13,6 @@ import psycopg
 
 WINDOW = timedelta(hours=12)
 FREE_MESSAGES_PER_WINDOW = 25
-LOGIN_TOKEN_TTL = timedelta(minutes=15)
 SESSION_TTL = timedelta(days=30)
 
 SCHEMA = """
@@ -21,12 +20,6 @@ CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS login_tokens (
-    token_hash TEXT PRIMARY KEY,
-    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at TIMESTAMPTZ NOT NULL,
-    used BOOLEAN NOT NULL DEFAULT false
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id_hash TEXT PRIMARY KEY,
@@ -67,41 +60,15 @@ class Store:
 
     # --- sign-in -------------------------------------------------------------
 
-    def create_login_token(self, email, now, secret=None):
-        """
-        Store a single-use login secret for `email` and return it.
-
-        The secret is random unless the caller gives one (the terminal sign-in uses "email:code" so
-        the same code cannot match two accounts).
-        """
-        raw = secret or secrets.token_urlsafe(32)
+    def user_id_for_email(self, email):
+        """Return the account id for a verified Google email, creating the account if needed."""
         with self.connect() as conn:
-            user_id = conn.execute(
+            return conn.execute(
                 'INSERT INTO users (email) VALUES (%s) ON CONFLICT (email) DO UPDATE SET email = '
                 'EXCLUDED.email '
                 'RETURNING id',
-                (email,),
+                (email.strip().lower(),),
             ).fetchone()[0]
-            conn.execute(
-                'INSERT INTO login_tokens (token_hash, user_id, expires_at) VALUES (%s, %s, %s)',
-                (hash_secret(raw), user_id, now + LOGIN_TOKEN_TTL),
-            )
-        return raw
-
-    def consume_login_token(self, raw, now):
-        """
-        Use a login token once.
-
-        Returns the user id, or None if it is unknown, used, or expired.
-        """
-        with self.connect() as conn:
-            row = conn.execute(
-                'UPDATE login_tokens SET used = true WHERE token_hash = %s AND used = false AND '
-                'expires_at > %s '
-                'RETURNING user_id',
-                (hash_secret(raw), now),
-            ).fetchone()
-        return row[0] if row else None
 
     def create_session(self, user_id, now):
         raw = secrets.token_urlsafe(32)

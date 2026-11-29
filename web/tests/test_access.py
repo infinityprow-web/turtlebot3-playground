@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -38,15 +39,14 @@ def store(monkeypatch):
     s = db.Store(TEST_DB)
     with s.connect() as conn:
         conn.execute(
-            'DROP TABLE IF EXISTS subscriptions, usage, sessions, login_tokens, users CASCADE'
+            'DROP TABLE IF EXISTS subscriptions, usage, sessions, users CASCADE'
         )
     s.init()
     return s
 
 
 def new_user(store, email='p@example.com'):
-    raw = store.create_login_token(email, NOW)
-    return store.consume_login_token(raw, NOW)
+    return store.user_id_for_email(email)
 
 
 def test_free_window_allows_25_then_blocks(store):
@@ -88,13 +88,9 @@ def test_two_requests_cannot_both_spend_the_last_message(store):
     assert results.count(True) == 1
 
 
-def test_login_token_works_once_and_expires(store):
-    raw = store.create_login_token('once@example.com', NOW)
-    assert store.consume_login_token(raw, NOW) is not None
-    assert store.consume_login_token(raw, NOW) is None
-
-    expired = store.create_login_token('late@example.com', NOW)
-    assert store.consume_login_token(expired, NOW + timedelta(minutes=16)) is None
+def test_same_google_email_is_always_the_same_account(store):
+    first = store.user_id_for_email('Same@example.com')
+    assert store.user_id_for_email('same@example.com') == first
 
 
 def test_session_cookie_is_stored_hashed(store):
@@ -183,20 +179,84 @@ def test_chat_returns_402_when_free_window_is_used(store):
     assert web_app.FREE_MESSAGES_PER_WINDOW == 25
 
 
-def test_terminal_code_sign_in_returns_a_bearer_token(store):
+def _fake_google(code, redirect_uri):
+    """Stands in for Google: only the code 'good-code' is a valid sign-in."""
+    from web import google_auth
+
+    if code != 'good-code':
+        raise google_auth.GoogleSignInError('bad code')
+    return 'person@example.com'
+
+
+def _google_client(store, monkeypatch):
+    from starlette.testclient import TestClient
+    from web import app as web_app
+    from web import google_auth
+
+    monkeypatch.setenv('GOOGLE_CLIENT_ID', 'test-client-id')
+    monkeypatch.setenv('GOOGLE_CLIENT_SECRET', 'test-client-secret')
+    monkeypatch.setattr(google_auth, 'verified_email', _fake_google)
+    web_app.STORE.database_url = store.database_url
+    return TestClient(web_app.app), web_app
+
+
+def _state_from(url):
+    return parse_qs(urlparse(url).query)['state'][0]
+
+
+def test_terminal_google_sign_in_returns_a_bearer_token(store, monkeypatch):
+    client, _ = _google_client(store, monkeypatch)
+    begun = client.post('/api/cli/begin').json()
+    assert begun['url'].startswith('https://accounts.google.com/')
+    state = _state_from(begun['url'])
+    assert client.get('/api/cli/poll', params={'id': begun['poll']}).json() == {'status': 'pending'}
+
+    done = client.get(f'/api/auth/google/callback?state={state}&code=good-code')
+    assert done.status_code == 200
+    token = client.get('/api/cli/poll', params={'id': begun['poll']}).json()['token']
+    me = client.get('/api/me', headers={'Authorization': f'Bearer {token}'}).json()
+    assert me['signed_in'] and me['email'] == 'person@example.com'
+    # the token is handed out once, and a state works once
+    assert client.get('/api/cli/poll', params={'id': begun['poll']}).status_code == 404
+    again = client.get(
+        f'/api/auth/google/callback?state={state}&code=good-code', follow_redirects=False
+    )
+    assert again.headers['location'].endswith('auth=failed')
+
+
+def test_website_google_sign_in_sets_a_session_cookie(store, monkeypatch):
+    client, _ = _google_client(store, monkeypatch)
+    start = client.get('/api/auth/google/start', follow_redirects=False)
+    state = _state_from(start.headers['location'])
+    done = client.get(
+        f'/api/auth/google/callback?state={state}&code=good-code', follow_redirects=False
+    )
+    assert done.status_code == 303 and done.headers['location'].endswith('auth=ok')
+    cookie = done.cookies['tb3_session']
+    me = client.get('/api/me', headers={'cookie': f'tb3_session={cookie}'}).json()
+    assert me['signed_in'] and me['email'] == 'person@example.com'
+
+
+def test_google_callback_rejects_a_wrong_state_or_code(store, monkeypatch):
+    client, _ = _google_client(store, monkeypatch)
+    forged = client.get(
+        '/api/auth/google/callback?state=made-up&code=good-code', follow_redirects=False
+    )
+    assert forged.headers['location'].endswith('auth=failed')
+
+    start = client.get('/api/auth/google/start', follow_redirects=False)
+    state = _state_from(start.headers['location'])
+    refused = client.get(
+        f'/api/auth/google/callback?state={state}&code=bad-code', follow_redirects=False
+    )
+    assert refused.headers['location'].endswith('auth=failed')
+
+
+def test_google_sign_in_says_so_when_not_configured(store, monkeypatch):
+    from starlette.testclient import TestClient
     from web import app as web_app
 
+    monkeypatch.delenv('GOOGLE_CLIENT_ID', raising=False)
     web_app.STORE.database_url = store.database_url
-    store.create_login_token('term@example.com', NOW, secret='term@example.com:246810')
-    from starlette.testclient import TestClient
-
     client = TestClient(web_app.app)
-    wrong = client.post('/api/cli/verify', json={'email': 'term@example.com', 'code': '000000'})
-    assert wrong.status_code == 400
-    right = client.post('/api/cli/verify', json={'email': 'term@example.com', 'code': '246810'})
-    assert right.status_code == 200
-    token = right.json()['token']
-    me = client.get('/api/me', headers={'Authorization': f'Bearer {token}'}).json()
-    assert me['signed_in'] and me['email'] == 'term@example.com'
-    again = client.post('/api/cli/verify', json={'email': 'term@example.com', 'code': '246810'})
-    assert again.status_code == 400  # a code works once
+    assert client.post('/api/cli/begin').status_code == 503

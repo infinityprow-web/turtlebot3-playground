@@ -26,10 +26,14 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
+import webbrowser
 
 import httpx
 
 DEFAULT_SITE = os.environ.get('TB3_SITE', 'http://localhost:8000')
+SIGN_IN_TIMEOUT_S = 5 * 60
+POLL_INTERVAL_S = 2
 TOKEN_FILE = Path.home() / '.config' / 'turtlebot3-playground' / 'token'
 WORLDS = ('house', 'empty')
 
@@ -61,28 +65,33 @@ def error_text(response):
 
 def sign_in(client):
     """
-    Email a code, then exchange it for a session token.
+    Sign in with Google in the browser, then keep the session token.
 
-    Returns the token, or None.
+    The server gives us a Google sign-in link and a poll id. We open the link in the browser and
+    poll until the browser finishes the sign-in. Returns the token, or None.
     """
-    print('Sign in with your email. We will send a 6-digit code.')
-    email = input('email> ').strip()
-    response = client.post('/api/cli/request', json={'email': email})
+    response = client.post('/api/cli/begin')
     if response.status_code != 200:
         print(error_text(response))
         return None
-    print(response.json()['message'])
-    for _ in range(3):
-        code = input('code> ').strip()
-        response = client.post('/api/cli/verify', json={'email': email, 'code': code})
-        if response.status_code == 200:
-            token = response.json()['token']
-            save_token(token)
+    begun = response.json()
+    print('Opening your browser to sign in with Google.')
+    print(f'If it does not open, copy this link into a browser:\n{begun["url"]}')
+    webbrowser.open(begun['url'])
+    print('Waiting for the sign-in to finish (Ctrl-C to cancel)...')
+    deadline = time.monotonic() + SIGN_IN_TIMEOUT_S
+    while time.monotonic() < deadline:
+        time.sleep(POLL_INTERVAL_S)
+        response = client.get('/api/cli/poll', params={'id': begun['poll']})
+        if response.status_code != 200:
+            print(error_text(response))
+            return None
+        body = response.json()
+        if 'token' in body:
+            save_token(body['token'])
             print('Signed in.')
-            return token
-        print(error_text(response))
-        if response.status_code == 429:
-            break
+            return body['token']
+    print('Sign-in timed out. Run the terminal again to start over.')
     return None
 
 

@@ -27,13 +27,13 @@ import time
 import anthropic
 from dotenv import load_dotenv
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 import stripe
 
-from . import billing
-from .auth import send_login_code, send_login_email, SESSION_COOKIE, SESSION_MAX_AGE_S
+from . import billing, google_auth
+from .auth import SESSION_COOKIE, SESSION_MAX_AGE_S
 from .db import FREE_MESSAGES_PER_WINDOW, Store, utc_now
 from .prompt import SYSTEM_PROMPT
 from .sim import SimRobot
@@ -55,8 +55,7 @@ CHAT_PUBLISHER = '/claude_chat'
 SESSION_IDLE_S = 30 * 60
 RATE_PER_HOUR = int(os.environ.get('CHAT_RATE_PER_HOUR', '20'))
 DAILY_TOTAL = int(os.environ.get('CHAT_DAILY_TOTAL', '300'))
-LOGIN_REQUESTS_PER_15_MIN = 5
-EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+OAUTH_TTL_S = 10 * 60  # how long a Google sign-in may take to finish
 
 STORE = Store(os.environ.get('DATABASE_URL', ''))
 
@@ -278,32 +277,72 @@ async def state(request):
     return JSONResponse(robot_for(user[0]).robot.snapshot())
 
 
-async def auth_request(request):
+# --- sign in with Google -----------------------------------------------------
+# A Google sign-in starts with a one-time `state` value that the callback must return. The website
+# gets a session cookie. The terminal app gets a poll id, opens the Google page in Chrome, and
+# polls until the callback has stored its session token.
+
+OAUTH_STATES = {}  # state -> {'expires', 'poll'}; 'poll' is set for terminal sign-ins
+CLI_LOGINS = {}  # poll id -> {'expires', 'token', 'failed'}
+LOGINS_LOCK = threading.Lock()
+
+
+def _redirect_uri():
+    return f'{base_url()}/api/auth/google/callback'
+
+
+def _prune(now):
+    """Drop expired entries. Call with LOGINS_LOCK held."""
+    for table in (OAUTH_STATES, CLI_LOGINS):
+        for key in [k for k, v in table.items() if v['expires'] < now]:
+            del table[key]
+
+
+def _new_state(poll=None):
+    state = secrets.token_urlsafe(32)
+    with LOGINS_LOCK:
+        _prune(time.time())
+        OAUTH_STATES[state] = {'expires': time.time() + OAUTH_TTL_S, 'poll': poll}
+    return state
+
+
+def _mark_cli_failed(poll):
+    with LOGINS_LOCK:
+        if poll in CLI_LOGINS:
+            CLI_LOGINS[poll]['failed'] = True
+
+
+async def auth_google_start(request):
+    """Send the visitor to Google to sign in."""
     try:
-        body = await request.json()
-    except ValueError:
-        return _json_error('bad request', 400)
-    email = str(body.get('email', '')).strip().lower()
-    if len(email) > 254 or not EMAIL_PATTERN.match(email):
-        return _json_error('Enter a valid email address.', 400)
-    client_ip = request.client.host if request.client else 'unknown'
-    if not LIMITS.allow(f'login:{client_ip}', LOGIN_REQUESTS_PER_15_MIN, 900):
-        return _json_error('Too many sign-in requests. Please wait a few minutes.', 429)
-    raw = STORE.create_login_token(email, utc_now())
-    link = f'{base_url()}/api/auth/verify?token={raw}'
+        url = google_auth.authorize_url(_redirect_uri(), _new_state())
+    except google_auth.GoogleNotConfigured:
+        log.error('Google sign-in is not configured (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)')
+        return RedirectResponse('/?auth=unavailable', status_code=303)
+    return RedirectResponse(url, status_code=303)
+
+
+async def auth_google_callback(request):
+    """Google sends the visitor back here with a code. Check the state, then sign them in."""
+    state = request.query_params.get('state', '')
+    code = request.query_params.get('code', '')
+    with LOGINS_LOCK:
+        entry = OAUTH_STATES.pop(state, None)
+    if entry is None or entry['expires'] < time.time() or not code:
+        return RedirectResponse('/?auth=failed', status_code=303)
     try:
-        send_login_email(email, link)
+        email = google_auth.verified_email(code, _redirect_uri())
     except Exception:
-        log.exception('could not send sign-in email')
-        return _json_error('We could not send the email right now. Please try again later.', 503)
-    return JSONResponse({'ok': True, 'message': 'Check your email for a sign-in link.'})
-
-
-async def auth_verify(request):
-    user_id = STORE.consume_login_token(request.query_params.get('token', ''), utc_now())
-    if user_id is None:
-        return RedirectResponse('/?auth=expired', status_code=303)
-    raw = STORE.create_session(user_id, utc_now())
+        log.exception('google sign-in failed')
+        if entry['poll']:
+            _mark_cli_failed(entry['poll'])
+        return RedirectResponse('/?auth=failed', status_code=303)
+    raw = STORE.create_session(STORE.user_id_for_email(email), utc_now())
+    if entry['poll']:
+        with LOGINS_LOCK:
+            if entry['poll'] in CLI_LOGINS:
+                CLI_LOGINS[entry['poll']]['token'] = raw
+        return HTMLResponse('<p>Signed in. You can close this tab and go back to the terminal.</p>')
     response = RedirectResponse('/?auth=ok', status_code=303)
     response.set_cookie(
         SESSION_COOKIE,
@@ -317,43 +356,34 @@ async def auth_verify(request):
     return response
 
 
-async def cli_request_code(request):
-    """Email a 6-digit sign-in code for the terminal app."""
+async def cli_begin(request):
+    """Start a Google sign-in for the terminal app. It opens `url` and polls with `poll`."""
+    poll = secrets.token_urlsafe(24)
     try:
-        body = await request.json()
-    except ValueError:
-        return _json_error('bad request', 400)
-    email = str(body.get('email', '')).strip().lower()
-    if len(email) > 254 or not EMAIL_PATTERN.match(email):
-        return _json_error('Enter a valid email address.', 400)
-    client_ip = request.client.host if request.client else 'unknown'
-    if not LIMITS.allow(f'login:{client_ip}', LOGIN_REQUESTS_PER_15_MIN, 900):
-        return _json_error('Too many sign-in requests. Please wait a few minutes.', 429)
-    code = f'{secrets.randbelow(10 ** 6):06d}'
-    STORE.create_login_token(email, utc_now(), secret=f'{email}:{code}')
-    try:
-        send_login_code(email, code)
-    except Exception:
-        log.exception('could not send sign-in code')
-        return _json_error('We could not send the code right now. Please try again later.', 503)
-    return JSONResponse({'ok': True, 'message': 'Check your email for a 6-digit code.'})
+        url = google_auth.authorize_url(_redirect_uri(), _new_state(poll=poll))
+    except google_auth.GoogleNotConfigured:
+        return _json_error('Google sign-in is not set up on the server yet.', 503)
+    with LOGINS_LOCK:
+        CLI_LOGINS[poll] = {'expires': time.time() + OAUTH_TTL_S, 'token': None, 'failed': False}
+    return JSONResponse({'url': url, 'poll': poll})
 
 
-async def cli_verify_code(request):
-    """Exchange the emailed code for a session token that the terminal app keeps."""
-    try:
-        body = await request.json()
-    except ValueError:
-        return _json_error('bad request', 400)
-    email = str(body.get('email', '')).strip().lower()
-    code = str(body.get('code', '')).strip()
-    client_ip = request.client.host if request.client else 'unknown'
-    if not LIMITS.allow(f'code:{client_ip}', 10, 900):
-        return _json_error('Too many attempts. Please wait a few minutes.', 429)
-    user_id = STORE.consume_login_token(f'{email}:{code}', utc_now())
-    if user_id is None:
-        return _json_error('That code is wrong or has expired. Request a new one.', 400)
-    return JSONResponse({'token': STORE.create_session(user_id, utc_now())})
+async def cli_poll(request):
+    """Return the session token once the browser sign-in has finished."""
+    poll = request.query_params.get('id', '')
+    with LOGINS_LOCK:
+        entry = CLI_LOGINS.get(poll)
+        if entry is None or entry['expires'] < time.time():
+            CLI_LOGINS.pop(poll, None)
+            return _json_error('This sign-in has expired. Start again.', 404)
+        if entry['failed']:
+            del CLI_LOGINS[poll]
+            return _json_error('Google sign-in did not finish. Please try again.', 400)
+        if entry['token'] is None:
+            return JSONResponse({'status': 'pending'})
+        token = entry['token']
+        del CLI_LOGINS[poll]
+    return JSONResponse({'token': token})
 
 
 async def auth_logout(request):
@@ -500,11 +530,11 @@ app = Starlette(
         Route('/', index),
         Route('/api/me', me),
         Route('/api/state', state),
-        Route('/api/auth/request', auth_request, methods=['POST']),
-        Route('/api/auth/verify', auth_verify),
+        Route('/api/auth/google/start', auth_google_start),
+        Route('/api/auth/google/callback', auth_google_callback),
         Route('/api/auth/logout', auth_logout, methods=['POST']),
-        Route('/api/cli/request', cli_request_code, methods=['POST']),
-        Route('/api/cli/verify', cli_verify_code, methods=['POST']),
+        Route('/api/cli/begin', cli_begin, methods=['POST']),
+        Route('/api/cli/poll', cli_poll),
         Route('/api/chat', chat, methods=['POST']),
         Route('/api/world', set_world, methods=['POST']),
         Route('/api/stop', stop, methods=['POST']),
