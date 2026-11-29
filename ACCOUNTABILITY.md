@@ -37,7 +37,9 @@ See also: [DECISIONS.md](DECISIONS.md) for the full decision map.
 | Look before acting | The prompt requires `get_pose` before a relative turn and `scan_360` before moving into unknown space. |
 | Known blind spots stated | The agent is told that the sides are **not** checked during straight moves and that it can't see around walls. It must say so instead of assuming the way is clear. |
 
-**Current limitation:** the agent does not output a numeric confidence score. Its confidence comes from evidence: every claim traces back to a tool result. A future version could attach a confidence level to scan interpretations (for example "low: only 40% of beams returned").
+**Confidence threshold (website):** after 2 obstacle stops in one user message (`ESCALATE_AFTER_STOPS` in `web/sim.py`), the plan is treated as not working. Moves and timed drives return `ESCALATE` and refuse to run until the user sends a new message. Every action is also classified into a typed decision (`classify()` in `web/sim.py`) and logged in `get_memory`. Details: [docs/ACCOUNTABILITY.md](docs/ACCOUNTABILITY.md).
+
+**Current limitation:** the agent does not output a numeric confidence score for scans, and the ROS terminal chat does not have the escalation threshold yet. Its confidence comes from evidence: every claim traces back to a tool result.
 
 **Tests:** `test_scan_front_is_empty_beyond_lidar_range`, `test_scan_front_sees_a_wall_inside_range`, `test_scan_360_has_one_entry_per_degree`, `test_house_lidar_sees_real_walls`, `test_memory_records_visits_and_resets`
 
@@ -54,6 +56,7 @@ See also: [DECISIONS.md](DECISIONS.md) for the full decision map.
 | Per-message limit reached | Say the robot stopped at the limit. The user must send a new message to continue, which is an explicit human decision. |
 | Request to change the limits | Refuse and state the limit. Only the developer can change limits, in code. |
 | Off-topic or unclear request | Don't act. Say it only controls the TurtleBot3. |
+| 2 obstacle stops in one message (website) | Motion tools return `ESCALATE`. The agent stops calling them and asks the user what to do next. |
 | 15 tool rounds in one turn | The client ends the turn and asks the user to send a new message. This stops runaway loops. |
 | Human override at any time | Typing `stop` or pressing Ctrl-C cancels the turn and calls the `stop` tool immediately. At the prompt, `stop` halts the robot without asking Claude at all. |
 
@@ -93,6 +96,8 @@ The project has more than 40 automated tests (`web/tests/`, `test/`). These are 
 6. `test_webhook_rejects_bad_signature`: forged payment events are rejected (400)
 7. `test_free_window_allows_25_then_blocks`: the usage limit holds
 8. `test_google_callback_rejects_a_wrong_state_or_code`: forged sign-in is rejected
+9. `test_escalates_after_repeated_obstacle_stops`: a failing plan is handed back to the user
+10. `test_escalation_also_blocks_timed_drives_but_not_turns`: escalation can't be bypassed with a different motion tool
 
 Run them with:
 
