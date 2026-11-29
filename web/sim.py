@@ -17,6 +17,8 @@ MAX_LINEAR_MPS = 0.2
 MAX_ANGULAR_RPS = 1.0
 MAX_DURATION_S = 10.0
 MAX_DISTANCE_M = 10.0
+MAX_TOTAL_DISTANCE_M = 10.0  # move_forward and move_backward combined, per user message
+MAX_TOTAL_TIME_S = 10.0  # drive time of the set_* tools and turn_robot combined, per user message
 LIDAR_MIN_M = 0.12
 LIDAR_RANGE_M = 3.5
 SECTOR_HALF_RAD = math.radians(30)
@@ -113,6 +115,9 @@ class SimRobot:
         self.topic_seq = 0
         self._last_odom_log = -math.inf
         self._last_scan_log = -math.inf
+        self.used_distance = 0.0  # per-message totals, reset by start_request
+        self.used_time = 0.0
+        self._motion_elapsed = 0.0  # simulated seconds of the drive or turn in progress
 
     # --- simulated ROS messages -------------------------------------------------
 
@@ -272,7 +277,7 @@ class SimRobot:
         `sector_center` (relative to the heading).
         """
         self.stop_event.clear()
-        elapsed = 0.0
+        elapsed = self._motion_elapsed = 0.0
         while elapsed < seconds - 1e-9:
             if self.stop_event.is_set():
                 return 'Error: stopped'
@@ -283,7 +288,7 @@ class SimRobot:
             if not self._integrate(linear, angular):
                 return f'stopped after {elapsed:.2f} s: hit a wall'
             self._sleep()
-            elapsed += STEP_S
+            elapsed = self._motion_elapsed = elapsed + STEP_S
         return f'drove for {elapsed:.2f} s'
 
     def drive(self, linear, angular, seconds, sector_center):
@@ -294,11 +299,11 @@ class SimRobot:
                 self._set_cmd(0.0, 0.0)
                 self._log_odom(force=True)
 
-    def _turn_to(self, angle):
+    def _turn_to(self, angle, timeout=TURN_TIMEOUT_S):
         """Turn in place to heading `angle` (radians, measured from the heading at the start)."""
         target = wrap(self.yaw0 + angle)
         self.stop_event.clear()
-        elapsed = 0.0
+        elapsed = self._motion_elapsed = 0.0
         while True:
             if self.stop_event.is_set():
                 return 'Error: stopped'
@@ -306,14 +311,14 @@ class SimRobot:
             error = wrap(target - yaw)
             if abs(error) < TURN_TOLERANCE_RAD:
                 return f'target angle reached with {error:.3f} rad left'
-            if elapsed > TURN_TIMEOUT_S:
-                return f'Error: timed out after {TURN_TIMEOUT_S:.0f} s, {error:.3f} rad left'
+            if elapsed >= timeout - 1e-9:
+                return f'Error: timed out after {timeout:.1f} s, {error:.3f} rad left'
             command = max(-TURN_MAX_SPEED, min(TURN_MAX_SPEED, 1.5 * error))
             if abs(command) < 0.1:
                 command = 0.1 if error > 0 else -0.1
             self._integrate(0.0, command)
             self._sleep()
-            elapsed += STEP_S
+            elapsed = self._motion_elapsed = elapsed + STEP_S
 
     def turn_to(self, angle):
         with self.motion_lock:
@@ -322,6 +327,95 @@ class SimRobot:
             finally:
                 self._set_cmd(0.0, 0.0)
                 self._log_odom(force=True)
+
+    # --- per-message totals, as in server.py ----------------------------------
+
+    def start_request(self):
+        """Reset the per-message distance and drive-time totals. Only the chat handler calls it."""
+        with self.motion_lock:
+            self.used_distance = 0.0
+            self.used_time = 0.0
+
+    def move_limited(self, distance, direction):
+        """Move like `move`, clamped to the distance left of this message's total."""
+        if distance < 0.005:
+            return f'not moved: distance {distance} m is too short (minimum 0.005 m)'
+        with self.motion_lock:
+            try:
+                requested = distance
+                distance = min(distance, MAX_TOTAL_DISTANCE_M - self.used_distance)
+                if distance < 0.005:
+                    return (
+                        f'Not moved: reached the {MAX_TOTAL_DISTANCE_M} m distance limit this '
+                        'message'
+                    )
+                start_x, start_y, _ = self._current_pose()
+                try:
+                    result = self._move(distance, direction)
+                finally:
+                    x, y, _ = self._current_pose()
+                    traveled = math.hypot(x - start_x, y - start_y)
+                    self.used_distance += traveled
+                if result.startswith('moved') and requested - distance > 0.005:
+                    return (
+                        f'moved {traveled:.2f} m of {requested:.2f} m; stopped at the '
+                        f'{MAX_TOTAL_DISTANCE_M} m total distance limit for this message'
+                    )
+                return result
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
+
+    def drive_limited(self, linear, angular, duration, sector_center):
+        """Drive like `drive`, cut short if this message has used up its drive-time total."""
+        if duration < 0.005:
+            return f'not driven: duration {duration} s is too short (minimum 0.005 s)'
+        with self.motion_lock:
+            try:
+                allowed = max(0.0, min(duration, MAX_TOTAL_TIME_S - self.used_time))
+                if allowed < 0.005:
+                    return (
+                        f'not driven: reached the {MAX_TOTAL_TIME_S} s drive time limit for this '
+                        'message'
+                    )
+                self._motion_elapsed = 0.0
+                try:
+                    result = self._drive(linear, angular, allowed, sector_center)
+                finally:
+                    self.used_time += min(allowed, self._motion_elapsed)
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
+        if duration - allowed > 0.005:
+            result += (
+                f'; stopped at the {MAX_TOTAL_TIME_S} s total drive time limit for this message '
+                f'({duration - allowed:.2f} s of the request not done)'
+            )
+        return result
+
+    def turn_limited(self, angle):
+        """Turn like `turn_to`, counting the time into this message's drive-time total."""
+        with self.motion_lock:
+            try:
+                allowed = MAX_TOTAL_TIME_S - self.used_time
+                if allowed < 0.005:
+                    return (
+                        f'not turned: reached the {MAX_TOTAL_TIME_S} s drive time limit for this '
+                        'message'
+                    )
+                self._motion_elapsed = 0.0
+                try:
+                    result = self._turn_to(angle, timeout=allowed)
+                finally:
+                    self.used_time += min(allowed, self._motion_elapsed)
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
+        if result.startswith('Error: timed out'):
+            result += (
+                f'; stopped at the {MAX_TOTAL_TIME_S} s total drive time limit for this message'
+            )
+        return result
 
     def stop(self):
         self.stop_event.set()

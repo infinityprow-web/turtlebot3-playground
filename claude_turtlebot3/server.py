@@ -1,6 +1,10 @@
 import math
+import os
+import re
+import signal
 import threading
 import time
+import traceback
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -12,7 +16,7 @@ MAX_DISTANCE_M = 10.0
 LIDAR_RANGE_M = 3.5  # the lidar cannot see farther, so long moves are split into segments
 STOP_MARGIN_M = 0.3  # stop this far short of anything seen in the direction of travel
 MAX_TOTAL_DISTANCE_M = 10.0  # move_forward and move_backward combined, per user message
-MAX_TOTAL_TIME_S = 10.0  # drive duration of the set_* tools combined, per user message
+MAX_TOTAL_TIME_S = 10.0  # drive time of the set_* tools and turn_robot combined, per user message
 
 mcp = FastMCP('turtlebot3')
 robot = None
@@ -21,19 +25,53 @@ _budget = {'distance': 0.0, 'time': 0.0}  # used so far for the current user mes
 
 def _drive_limited(linear, angular, duration, sector):
     """Run a timed drive, cut short if this message has used up its drive-time total."""
-    allowed = max(0.0, min(duration, MAX_TOTAL_TIME_S - _budget['time']))
-    if allowed < 0.005:
-        return f'not driven: reached the {MAX_TOTAL_TIME_S} s drive time limit for this message'
-    # robot.drive reports only text, so measure the time actually driven (a stop or obstacle
-    # cuts it short).
-    start = time.monotonic()
-    result = robot.drive(linear, angular, allowed, sector, STOP_MARGIN_M)
-    _budget['time'] += min(allowed, time.monotonic() - start)
+    if duration < 0.005:
+        return f'not driven: duration {duration} s is too short (minimum 0.005 s)'
+    # Hold the lock so a concurrent call cannot read the same remaining budget.
+    with robot.motion_lock:
+        allowed = max(0.0, min(duration, MAX_TOTAL_TIME_S - _budget['time']))
+        if allowed < 0.005:
+            return (
+                f'not driven: reached the {MAX_TOTAL_TIME_S} s drive time limit for this message'
+            )
+        robot.remember_position()
+        # robot.drive reports only text, so measure the time actually driven (a stop or
+        # obstacle cuts it short). Charge it even if the drive raises.
+        start = time.monotonic()
+        try:
+            result = robot.drive(linear, angular, allowed, sector, STOP_MARGIN_M)
+        finally:
+            _budget['time'] += min(allowed, time.monotonic() - start)
+        if result.startswith('stopped after') and linear != 0.0:
+            # robot.drive stops only once the obstacle is within STOP_MARGIN_M.
+            found = re.search(r'obstacle ([0-9.]+) m', result)
+            distance = float(found.group(1)) if found else STOP_MARGIN_M
+            robot.remember_obstacle(distance, behind=linear < 0)
     if duration - allowed > 0.005:
         result += (
             f'; stopped at the {MAX_TOTAL_TIME_S} s total drive time limit for this message '
             f'({duration - allowed:.2f} s of the request not done)'
         )
+    return result
+
+
+def _turn_limited(angle):
+    """Turn to a heading, counting the time into this message's drive-time total."""
+    with robot.motion_lock:
+        allowed = MAX_TOTAL_TIME_S - _budget['time']
+        if allowed < 0.005:
+            return (
+                f'not turned: reached the {MAX_TOTAL_TIME_S} s drive time limit for this message'
+            )
+        # allowed is at most MAX_TOTAL_TIME_S, below turn_to's own 30 s timeout, so a timeout
+        # here always means the budget ran out.
+        start = time.monotonic()
+        try:
+            result = robot.turn_to(angle, timeout=allowed)
+        finally:
+            _budget['time'] += min(allowed, time.monotonic() - start)
+    if result.startswith('Error: timed out'):
+        result += f'; stopped at the {MAX_TOTAL_TIME_S} s total drive time limit for this message'
     return result
 
 
@@ -46,6 +84,8 @@ def _record(text):
 
 def _segmented_move(distance, direction, sector_center):
     """Drive in segments, scanning the sector ahead (or behind) before each one."""
+    if distance < 0.005:
+        return f'not moved: distance {distance} m is too short (minimum 0.005 m)'
     # Hold the lock for the whole move so another tool call cannot clear a stop between segments.
     stops_on_arrival = robot.stop_count
     with robot.motion_lock:
@@ -61,9 +101,13 @@ def _segmented_move(distance, direction, sector_center):
         distance = min(distance, MAX_TOTAL_DISTANCE_M - _budget['distance'])
         if distance < 0.005:
             return f'Not moved: reached the {MAX_TOTAL_DISTANCE_M} m distance limit this message'
+        robot.remember_position()
         travelled = 0.0
         while distance - travelled > 0.005:
-            ranges = robot.ranges_in_sector(sector_center)
+            try:
+                ranges = robot.ranges_in_sector(sector_center)
+            except RuntimeError as exc:
+                return f'Error after {travelled:.2f} m: {exc}'
             # An obstacle just past the lidar range is unseen at segment start. Capping the segment
             # at
             # LIDAR_RANGE_M - STOP_MARGIN_M keeps it at least STOP_MARGIN_M away when the next scan
@@ -78,14 +122,16 @@ def _segmented_move(distance, direction, sector_center):
                 robot.remember_obstacle(min(seen), behind=direction < 0)
                 return f'Stopped after {travelled:.2f} m: obstacle {min(seen):.2f} m away'
 
-            result = robot.move_forward(segment, direction)
-            # Measure from odometry, not from the requested segments: each segment can end up to
-            # 0.005 m
-            # short, and adding the requested lengths would let those errors build up over a long
-            # move.
-            moved = math.hypot(robot.pose_x - startx, robot.pose_y - starty)
-            _budget['distance'] += moved - travelled
-            travelled = moved
+            try:
+                result = robot.move_forward(segment, direction)
+            finally:
+                # Measure from odometry, not from the requested segments: each segment can end
+                # up to 0.005 m short, and adding the requested lengths would let those errors
+                # build up over a long move. Charge it even if the segment raises.
+                moved = math.hypot(robot.pose_x - startx, robot.pose_y - starty)
+                _budget['distance'] += moved - travelled
+                travelled = moved
+                robot.remember_position()
             if result.startswith('Error'):
                 return result
         if requested - distance > 0.005:
@@ -172,9 +218,12 @@ def set_linear_velocity(
         Field(gt=0, le=MAX_VELOCITY_DURATION_S, description='How long to drive, in seconds.'),
     ],
 ) -> str:
-    robot.clear_stop()
-    sector = 0.0 if velocity >= 0 else math.pi
-    result = _drive_limited(velocity, 0.0, duration, sector)
+    if velocity == 0:
+        result = 'not moved: velocity is 0'
+    else:
+        robot.clear_stop()
+        sector = 0.0 if velocity >= 0 else math.pi
+        result = _drive_limited(velocity, 0.0, duration, sector)
     return _record(f'set_linear_velocity {velocity} m/s for {duration} s: {result}')
 
 
@@ -201,8 +250,11 @@ def set_angular_velocity(
         float, Field(gt=0, le=MAX_VELOCITY_DURATION_S, description='How long to spin, in seconds.')
     ],
 ) -> str:
-    robot.clear_stop()
-    result = _drive_limited(0.0, velocity, duration, 0.0)
+    if velocity == 0:
+        result = 'not moved: velocity is 0'
+    else:
+        robot.clear_stop()
+        result = _drive_limited(0.0, velocity, duration, 0.0)
     return _record(f'set_angular_velocity {velocity} rad/s for {duration} s: {result}')
 
 
@@ -242,9 +294,12 @@ def set_velocity(
         Field(gt=0, le=MAX_VELOCITY_DURATION_S, description='How long to drive, in seconds.'),
     ],
 ) -> str:
-    robot.clear_stop()
-    sector = 0.0 if linear >= 0 else math.pi
-    result = _drive_limited(linear, angular, duration, sector)
+    if linear == 0 and angular == 0:
+        result = 'not moved: velocity is 0'
+    else:
+        robot.clear_stop()
+        sector = 0.0 if linear >= 0 else math.pi
+        result = _drive_limited(linear, angular, duration, sector)
     return _record(
         f'set_velocity linear {linear} m/s, angular {angular} rad/s for {duration} s: {result}'
     )
@@ -254,16 +309,24 @@ def set_velocity(
     name='turn_robot',
     description=(
         'Turn the TurtleBot3 in place to an absolute heading, in radians. '
-        'Positive is counterclockwise.'
+        'Positive is counterclockwise. '
+        'Turn time counts toward the 10 s drive-time total per user message (shared with '
+        'the set_* tools), so a turn can be cut short when that total runs out.'
     ),
 )
 def turn_robot(
     angle: Annotated[
-        float, Field(description='Heading to turn to, in radians. Wrapped to [-pi, pi].')
+        float,
+        Field(
+            ge=-4 * math.pi,
+            le=4 * math.pi,
+            allow_inf_nan=False,
+            description='Heading to turn to, in radians. Wrapped to [-pi, pi].',
+        ),
     ],
 ) -> str:
     robot.clear_stop()
-    return _record(f'turn_robot {angle:.3f} rad: {robot.turn_to(angle)}')
+    return _record(f'turn_robot {angle:.3f} rad: {_turn_limited(angle)}')
 
 
 @mcp.tool(
@@ -351,6 +414,46 @@ def scan_360() -> list[tuple[float, float | None]]:
     return robot.all_ranges()
 
 
+def _client_gone(parent_pid):
+    """Return True once the chat client has died and the server was reparented."""
+    # stdin is not checked: while serving, the MCP stdio transport points fd 0 at /dev/null.
+    # If the client closes stdin mid-move, it sends SIGTERM about 2 s later, which halts the
+    # robot through the signal handler.
+    return os.getppid() != parent_pid
+
+
+def _halt_and_exit(spin_thread, code=0):
+    """Stop any motion, publish zero velocity, stop spinning, and exit the process."""
+    # The client sends SIGKILL 2 s after SIGTERM, so all of this must finish well within that.
+    start = time.monotonic()
+    try:
+        # Wait for the running motion to end, and keep the lock so no queued motion starts
+        # after the zero. A motion can clear the stop while it holds the lock, so stop again
+        # on every pass; each stop also publishes zero.
+        while True:
+            robot.stop()
+            remaining = max(0.0, start + 1.5 - time.monotonic())
+            if robot.motion_lock.acquire(timeout=min(0.1, remaining)) or remaining == 0.0:
+                break
+        # Repeat the zero so DDS delivers it before the process goes away.
+        for _ in range(3):
+            robot._publish_stop()
+            time.sleep(0.05)
+        rclpy.try_shutdown()
+        spin_thread.join(timeout=max(0.0, start + 1.85 - time.monotonic()))
+    finally:
+        # mcp.run() cannot return while a sync tool runs in its worker thread, so exit directly.
+        os._exit(code)
+
+
+def _watch_client(parent_pid, spin_thread, terminate, exit_code):
+    """Halt the robot and exit when the client goes away or a termination signal arrives."""
+    while not terminate.wait(0.2):
+        if _client_gone(parent_pid):
+            break
+    _halt_and_exit(spin_thread, exit_code[0])
+
+
 def main():
     global robot
     rclpy.init()
@@ -360,13 +463,29 @@ def main():
     spin_thread = threading.Thread(target=rclpy.spin, args=(robot,), daemon=True)
     spin_thread.start()
 
+    # An orphaned server would keep driving until its move ends, and a running tool keeps
+    # mcp.run() from returning, so watch for the client going away on a separate thread.
+    terminate = threading.Event()
+    exit_code = [0]  # set before terminate, so the watcher reads it after its wait returns
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, lambda *_: terminate.set())
+    watcher = threading.Thread(
+        target=_watch_client,
+        args=(os.getppid(), spin_thread, terminate, exit_code),
+        daemon=True,
+    )
+    watcher.start()
+
     try:
         mcp.run()
+    except BaseException:
+        # The watcher exits with os._exit, so report the error here, before handing off.
+        traceback.print_exc()
+        exit_code[0] = 1
     finally:
-        # Stop spinning before destroying the node; otherwise the spin thread races teardown.
-        rclpy.try_shutdown()
-        spin_thread.join(timeout=2.0)
-        robot.destroy_node()
+        # The watcher publishes zero velocity, stops spinning and exits the process.
+        terminate.set()
+        watcher.join()
 
 
 if __name__ == '__main__':

@@ -162,6 +162,9 @@ def _run_chat(robot, text, events):
     try:
         _trim(robot.messages)
         robot.messages.append({'role': 'user', 'content': text})
+        # Fresh 10 m / 10 s totals for this user message only, like start_request in
+        # claude_client.py. Done once here, outside the tool loop and never through a tool.
+        robot.robot.start_request()
         client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from the environment
         while True:
             if robot.cancel.is_set():
