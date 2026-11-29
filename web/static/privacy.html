@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy - TurtleBot3 Playground</title>
+  <style>
+    body { font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 720px; margin: 0 auto; padding: 24px 16px; color: #1d232b; background: #f5f6f8; }
+    h1 { font-size: 24px; } h2 { font-size: 18px; margin-top: 28px; }
+    a { color: #1f6feb; }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6eaf0; background: #111418; }
+      a { color: #5b9dff; }
+    }
+  </style>
+</head>
+<body>
+  <p><a href="/">&larr; Back to the playground</a></p>
+  <h1>Privacy</h1>
+  <p>Last updated: 28 November 2026. This page explains what the TurtleBot3 Playground collects and why.</p>
+
+  <h2>What we collect</h2>
+  <ul>
+    <li><strong>Your Google account email address.</strong> When you sign in with Google, we receive your verified email address. We use it to identify your account. We do not receive your Google password.</li>
+    <li><strong>A session cookie.</strong> After you sign in, we store a random session token in your browser (a secure, HTTP-only cookie). The server keeps only a hash of it.</li>
+    <li><strong>Chat messages and robot activity.</strong> Messages you send to Claude, and the robot commands and results they produce, are sent to Anthropic to get replies. We keep the chat history in server memory while the server runs, and it is cleared when the server restarts.</li>
+    <li><strong>Usage counts.</strong> We count your messages to enforce the free limit (25 per 12 hours) and to show how many are left.</li>
+    <li><strong>Subscription status.</strong> If you subscribe, Stripe processes your payment. We store your Stripe customer and subscription IDs and whether the subscription is active. We never see or store your card details.</li>
+    <li><strong>Server logs.</strong> Our hosting provider (Render) keeps request logs, which include IP addresses, for troubleshooting.</li>
+  </ul>
+
+  <h2>What we do not do</h2>
+  <ul>
+    <li>We do not sell your data or use it for advertising.</li>
+    <li>We do not read your Google contacts, files, or other Google data. We ask Google only for your email address.</li>
+  </ul>
+
+  <h2>Who processes your data</h2>
+  <ul>
+    <li><strong>Google</strong>, for sign-in.</li>
+    <li><strong>Anthropic</strong>, which generates Claude's replies from your chat messages.</li>
+    <li><strong>Stripe</strong>, for subscriptions and payments.</li>
+    <li><strong>Render</strong>, which hosts the site and its Postgres database.</li>
+  </ul>
+
+  <h2>How long we keep it</h2>
+  <p>Your account email and usage counts stay while your account exists. Sessions expire after 30 days. You can ask us to delete your account and its data at the contact address below.</p>
+
+  <h2>Your choices</h2>
+  <p>You can sign out at any time, which removes your session. You can stop using the site, and you can revoke the app's access in your Google Account settings.</p>
+
+  <h2>Contact</h2>
+  <p>For privacy questions or deletion requests, email <a href="mailto:infinityprow@gmail.com">infinityprow@gmail.com</a>.</p>
+</body>
+</html>
