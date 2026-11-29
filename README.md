@@ -62,34 +62,57 @@ Open <http://localhost:8000>, or chat from a terminal instead (see below).
 
 ## Chat from the terminal
 
-The terminal client talks to the playground server, which makes the Claude calls. It holds no API key and needs only
-Python and `httpx`.
+The terminal client (`web/terminal.py`) chats with the playground server, which makes the Claude calls. It holds no
+API key, so you don't need one on your computer. It needs Python 3.8 or newer and the `httpx` library, and a web browser
+for the one-time Google sign-in.
 
-From the project folder, install `httpx` once:
+### Setup
 
-```bash
-python3 -m pip install httpx
-```
+1. **Install httpx.** From the project folder:
 
-Then chat with the live site:
+   ```bash
+   python3 -m pip install httpx
+   ```
 
-```bash
-python3 web/terminal.py --site https://turtlebot3-playground.onrender.com
-```
+   On Ubuntu, if pip refuses with "externally-managed-environment", run
+   `python3 -m pip install --user --break-system-packages httpx` instead.
 
-Or with a local server running (see Quick start above), run it with no `--site`. It defaults to `http://localhost:8000`.
+2. **Start the chat.** To use the live site:
 
-Your browser opens to sign in with Google. When you finish there, the terminal saves your session token in
-`~/.config/turtlebot3-playground/token`, so you won't need to sign in again on this machine.
+   ```bash
+   python3 web/terminal.py --site https://turtlebot3-playground.onrender.com
+   ```
 
-Commands inside the chat:
+   To use a server you run yourself (see Quick start above), leave out `--site`. It defaults to `http://localhost:8000`.
+   You can also pick the starting world with `--world house`, `--world empty`, or `--world random`.
+
+3. **Sign in with Google.** The first time, the terminal prints a Google link and opens it in your browser. Pick your
+   Google account and allow access. The browser then shows "Signed in", and the terminal prints `Signed in.` and starts
+   the chat. If the browser doesn't open, copy the link the terminal printed into a browser yourself.
+
+   The terminal waits up to 5 minutes for the sign-in. Press Ctrl-C to cancel. Your session is saved in
+   `~/.config/turtlebot3-playground/token` (readable only by you), so you won't have to sign in again on this computer.
+
+### Commands in the chat
 
 | Command | Action |
 | --- | --- |
-| `/world house` or `/world empty` | Switch worlds (this resets the robot and your chat) |
+| `/world house`, `/world empty`, or `/world random` | Switch worlds. `random` makes a new random map each time. This resets the robot and your chat. |
 | `/stop` | Stop the robot |
 | `/me` | Show how many messages you have left |
 | `/quit` | Leave (Ctrl-D also works) |
+
+### Sign-in problems
+
+| Message | What to do |
+| --- | --- |
+| "Google sign-in is not set up on the server yet." | The server has no Google client secret. The site owner must set `GOOGLE_CLIENT_SECRET` (see [web/README.md](web/README.md#google-sign-in-setup)). |
+| "Google sign-in did not finish. Please try again." | Start the terminal again. If it keeps happening, check that the callback address in the Google client matches the server address exactly. |
+| "This sign-in has expired. Start again." | The browser step took more than 10 minutes. Start the terminal again. |
+| "Sign-in timed out." | The browser step wasn't finished in 5 minutes. Start the terminal again. |
+| The browser shows Google's "Access blocked" page | The app isn't published yet, and your Google account isn't a test user. Ask the site owner to publish it. |
+
+To sign out on this computer, delete the token file: `rm ~/.config/turtlebot3-playground/token`.
 
 See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
 

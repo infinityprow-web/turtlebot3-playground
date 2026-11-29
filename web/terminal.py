@@ -15,7 +15,7 @@ Usage:
 
 In the chat:
 
-    /world house|empty   switch worlds (this resets the robot and your chat)
+    /world house|empty|random   switch worlds; random makes a new map (this resets the robot and your chat)
     /stop                stop the robot
     /me                  show how many messages you have left
     /quit                leave (Ctrl-D also works)
@@ -35,7 +35,7 @@ DEFAULT_SITE = os.environ.get('TB3_SITE', 'http://localhost:8000')
 SIGN_IN_TIMEOUT_S = 5 * 60
 POLL_INTERVAL_S = 2
 TOKEN_FILE = Path.home() / '.config' / 'turtlebot3-playground' / 'token'
-WORLDS = ('house', 'empty')
+WORLDS = ('house', 'empty', 'random')  # random = a new random map each time it is chosen
 
 
 def load_token():
