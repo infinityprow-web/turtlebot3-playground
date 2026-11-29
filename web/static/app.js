@@ -1,8 +1,8 @@
 (() => {
   const canvas = document.getElementById("map");
   const ctx = canvas.getContext("2d");
-  const pose = document.getElementById("pose");
   const log = document.getElementById("log");
+  const topics = document.getElementById("topics");
   const form = document.getElementById("form");
   const input = document.getElementById("input");
   const send = document.getElementById("send");
@@ -19,99 +19,260 @@
   const subscribe = document.getElementById("subscribe");
   const meter = document.getElementById("meter");
 
-  const ROBOT_RADIUS = 0.105;
-  const LIDAR_RANGE = 3.5;
-  const colors = () => {
-    const s = getComputedStyle(document.documentElement);
-    return {
-      wall: s.getPropertyValue("--wall").trim(),
-      trail: s.getPropertyValue("--trail").trim(),
-      beam: s.getPropertyValue("--beam").trim(),
-      robot: s.getPropertyValue("--robot").trim(),
-    };
+  // Telemetry elements
+  const el = (id) => document.getElementById(id);
+  const barLin = el("bar-lin"), barAng = el("bar-ang");
+  const valLin = el("val-lin"), valAng = el("val-ang");
+  const statusEl = el("status"), odomEl = el("odom"), odomYaw = el("odom-yaw");
+  const scanEl = el("scan"), scanCount = el("scan-count");
+
+  // Map colours follow RViz's default look: an occupancy-style map on a grey unknown background.
+  const C = {
+    unknown: "#cdcdcd", // map_server's unknown grey
+    free: "#ffffff",
+    grid: "rgba(150, 150, 150, 0.55)",
+    wall: "#000000",
+    visited: "rgba(120, 200, 120, 0.45)",
+    blocked: "rgba(229, 57, 53, 0.55)",
+    path: "#2e9e4f",
+    scan: "#e53935",
+    robot: "#455a64",
+    axisX: "#e53935",
+    axisY: "#43a047",
   };
+  const ROBOT_RADIUS = 0.105;
+  const WALL_THICKNESS = 0.15; // the official house walls are 0.15 m thick
+  const MEMORY_CELL = 0.25;
+  const LIDAR_RANGE = 3.5;
+  const CMD_LINEAR_MAX = 0.2;
+  const CMD_ANGULAR_MAX = 1.0;
 
   let state = null;
-  let view = null; // {scale, ox, oy, key} maps world meters to canvas pixels
+  let view = null; // {scale, ox, oy, key}
   let me = { signed_in: false };
+  let lastTopicId = 0;
+  let bubble = null; // the bot text currently being streamed
+  let thinkingEl = null; // <div> for the streamed thinking inside `bubble`
+  let switchingWorld = false; // true while a world change is in flight
 
+  // Top-down view like RViz: x points up the screen, y points left.
   function computeView(bounds) {
-    const pad = 0.6;
+    const pad = 0.8;
     const [x1, y1, x2, y2] = bounds;
-    const w = x2 - x1 + 2 * pad;
-    const h = y2 - y1 + 2 * pad;
+    const w = y2 - y1 + 2 * pad; // screen width spans y
+    const h = x2 - x1 + 2 * pad; // screen height spans x
     const scale = Math.min(canvas.width / w, canvas.height / h);
-    const ox = canvas.width / 2 - ((x1 + x2) / 2) * scale;
-    const oy = canvas.height / 2 + ((y1 + y2) / 2) * scale;
-    return { scale, ox, oy };
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    return {
+      scale,
+      ox: canvas.width / 2 + cy * scale,
+      oy: canvas.height / 2 + cx * scale,
+    };
   }
 
-  const toPx = (x, y) => [view.ox + x * view.scale, view.oy - y * view.scale];
+  const toPx = (x, y) => [view.ox - y * view.scale, view.oy - x * view.scale];
+
+  function strokeSegment(a, b) {
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.stroke();
+  }
+
+  function drawArrow(from, to, color) {
+    ctx.strokeStyle = color;
+    strokeSegment(from, to);
+    const angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
+    const head = 7;
+    ctx.beginPath();
+    ctx.moveTo(to[0], to[1]);
+    ctx.lineTo(to[0] - head * Math.cos(angle - 0.4), to[1] - head * Math.sin(angle - 0.4));
+    ctx.lineTo(to[0] - head * Math.cos(angle + 0.4), to[1] - head * Math.sin(angle + 0.4));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
 
   function draw() {
-    const c = colors();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = C.unknown;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (!state) return;
     if (!view || view.key !== state.world) {
       view = { ...computeView(state.bounds), key: state.world };
     }
 
+    const [bx1, by1, bx2, by2] = state.bounds;
+    // Free space, the known map area.
+    const [tlx, tly] = toPx(bx2, by1);
+    const [brx, bry] = toPx(bx1, by2);
+    ctx.fillStyle = C.free;
+    ctx.fillRect(tlx, tly, brx - tlx, bry - tly);
+
+    // 1 m grid inside the map.
+    ctx.strokeStyle = C.grid;
+    ctx.lineWidth = 1;
+    for (let x = Math.ceil(bx1); x <= bx2; x += 1) strokeSegment(toPx(x, by1), toPx(x, by2));
+    for (let y = Math.ceil(by1); y <= by2; y += 1) strokeSegment(toPx(bx2, y), toPx(bx1, y));
+
+    // Memory from the robot's own bookkeeping (cells it visited or was blocked in).
+    const cell = MEMORY_CELL * view.scale;
+    const drawCells = (cells, color) => {
+      ctx.fillStyle = color;
+      for (const [cx, cy] of cells) {
+        const [px, py] = toPx(cx, cy);
+        ctx.fillRect(px - cell / 2, py - cell / 2, cell, cell);
+      }
+    };
+    if (state.memory) {
+      drawCells(state.memory.visited, C.visited);
+      drawCells(state.memory.blocked, C.blocked);
+    }
+
+    // Walls as an occupancy map draws them: solid black.
+    ctx.strokeStyle = C.wall;
+    ctx.lineWidth = WALL_THICKNESS * view.scale;
+    ctx.lineCap = "butt";
+    for (const [x1, y1, x2, y2] of state.walls) strokeSegment(toPx(x1, y1), toPx(x2, y2));
+
+    // Odometry path, like RViz's Path display.
     if (state.trail.length > 1) {
-      ctx.strokeStyle = c.trail;
+      ctx.strokeStyle = C.path;
       ctx.lineWidth = 2;
       ctx.beginPath();
       state.trail.forEach(([x, y], i) => {
         const [px, py] = toPx(x, y);
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
       });
       ctx.stroke();
     }
 
-    const [rx, ry] = toPx(state.x, state.y);
-    ctx.strokeStyle = c.beam;
-    ctx.lineWidth = 1;
+    // LaserScan as points at the hit positions, like RViz's flat-square scan display.
+    ctx.fillStyle = C.scan;
     for (const [deg, d] of state.beams) {
-      const angle = state.yaw + (deg * Math.PI) / 180;
-      const len = d === null ? LIDAR_RANGE : d;
-      const [ex, ey] = toPx(state.x + len * Math.cos(angle), state.y + len * Math.sin(angle));
-      ctx.beginPath();
-      ctx.moveTo(rx, ry);
-      ctx.lineTo(ex, ey);
-      ctx.stroke();
+      if (d === null) continue;
+      const a = state.yaw + (deg * Math.PI) / 180;
+      const [px, py] = toPx(state.x + d * Math.cos(a), state.y + d * Math.sin(a));
+      ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
     }
 
-    ctx.strokeStyle = c.wall;
-    ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    for (const [x1, y1, x2, y2] of state.walls) {
-      const [ax, ay] = toPx(x1, y1);
-      const [bx, by] = toPx(x2, y2);
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-    }
-
-    const radius = ROBOT_RADIUS * view.scale;
-    ctx.fillStyle = c.robot;
+    // Robot model: footprint and base_link axes (x red forward, y green left).
+    const [rx, ry] = toPx(state.x, state.y);
+    const r = Math.max(ROBOT_RADIUS * view.scale, 6);
+    ctx.fillStyle = C.robot;
     ctx.beginPath();
-    ctx.arc(rx, ry, Math.max(radius, 6), 0, Math.PI * 2);
+    ctx.arc(rx, ry, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(rx, ry);
-    ctx.lineTo(rx + Math.cos(-state.yaw) * (radius + 8), ry + Math.sin(-state.yaw) * (radius + 8));
+    ctx.lineWidth = 1.5;
     ctx.stroke();
+    // World direction (cos a, sin a) lands at screen offset (-sin a, -cos a) * scale, since x points up.
+    const along = (a, len) => [rx - Math.sin(a) * len * view.scale, ry - Math.cos(a) * len * view.scale];
+    ctx.lineWidth = 2;
+    drawArrow([rx, ry], along(state.yaw, 0.25), C.axisX);
+    drawArrow([rx, ry], along(state.yaw + Math.PI / 2, 0.15), C.axisY);
+    ctx.fillStyle = "#1d232b";
+    ctx.font = "12px ui-monospace, Menlo, Consolas, monospace";
+    ctx.fillText("base_link", rx + r + 4, ry - r);
+
+    // Map frame origin.
+    const [ox, oy] = toPx(0, 0);
+    if (ox > 0 && oy > 0 && ox < canvas.width && oy < canvas.height) {
+      ctx.lineWidth = 2;
+      drawArrow([ox, oy], [ox, oy - 40], C.axisX);
+      drawArrow([ox, oy], [ox - 40, oy], C.axisY);
+      ctx.fillStyle = "#1d232b";
+      ctx.fillText("map", ox + 6, oy + 14);
+    }
+
+    // Scale bar, bottom left.
+    const barX = 16, barY = canvas.height - 24;
+    ctx.strokeStyle = "#1d232b";
+    ctx.lineWidth = 3;
+    strokeSegment([barX, barY], [barX + view.scale, barY]);
+    ctx.fillStyle = "#1d232b";
+    ctx.fillText("1 m", barX, barY - 6);
   }
 
-  function updatePose() {
+  function updateTelemetry() {
     if (!state) return;
+    const { linear, angular } = state.cmd;
+    const pct = (v, max) => `${Math.min(50, Math.abs(v) / max * 50)}%`;
+    barLin.className = linear < 0 ? "neg" : "";
+    barLin.style.width = pct(linear, CMD_LINEAR_MAX);
+    barAng.className = angular < 0 ? "neg" : "";
+    barAng.style.width = pct(angular, CMD_ANGULAR_MAX);
+    valLin.textContent = linear.toFixed(3);
+    valAng.textContent = angular.toFixed(3);
+    const moving = state.busy || linear !== 0 || angular !== 0;
+    statusEl.textContent = moving ? "moving (motion in progress)" : "idle";
+    statusEl.className = `status ${moving ? "moving" : "idle"}`;
+
     const p = state.pose;
-    const noWalls = state.walls.length === 0 ? " · No walls in this world" : "";
-    pose.textContent =
-      `Position: x ${p.x.toFixed(2)} m, y ${p.y.toFixed(2)} m · Heading: ${p.heading_rad.toFixed(2)} rad${noWalls}`;
+    odomEl.textContent = `x ${p.x.toFixed(2)} m · y ${p.y.toFixed(2)} m`;
+    odomYaw.textContent = `heading ${p.heading_rad.toFixed(2)} rad`;
+
+    const hits = state.beams.filter(([, d]) => d !== null).map(([, d]) => d);
+    scanEl.textContent = hits.length ? `nearest ${Math.min(...hits).toFixed(2)} m` : `nothing within ${LIDAR_RANGE} m`;
+    scanCount.textContent = `${state.beams.length} beams · ${hits.length} returns`;
   }
+
+  // --- simulated topic console -------------------------------------------------
+
+  const TOPIC_CLASS = { "/cmd_vel": "t-cmd", "/odom": "t-odom", "/scan": "t-scan", "/claude/tool": "t-claude" };
+  const MAX_CONSOLE_LINES = 400;
+
+  function formatClock(seconds) {
+    const d = new Date(seconds * 1000);
+    const pad = (n, w = 2) => String(n).padStart(w, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  }
+
+  function appendTopicLine(t) {
+    const line = document.createElement("div");
+    line.className = `line ${TOPIC_CLASS[t.topic] || ""}`;
+    const ts = document.createElement("span");
+    ts.className = "ts";
+    ts.textContent = formatClock(t.time) + " ";
+    const topic = document.createElement("span");
+    topic.className = "topic";
+    topic.textContent = t.topic + " ";
+    const type = document.createElement("span");
+    type.className = "type";
+    type.textContent = `[${t.type}] `;
+    const pub = document.createElement("span");
+    pub.className = "pub-name";
+    pub.textContent = `from ${t.publisher}: `;
+    const body = document.createElement("span");
+    body.textContent = t.text;
+    line.append(ts, topic, type, pub, body);
+    topics.appendChild(line);
+    while (topics.childElementCount > MAX_CONSOLE_LINES) topics.firstElementChild.remove();
+  }
+
+  function clearConsole() {
+    topics.innerHTML = "";
+    lastTopicId = 0;
+  }
+
+  // The robot's log restarts when the world changes or the server restarts; then start over.
+  function renderTopics(list) {
+    if (!list.length) {
+      if (lastTopicId) clearConsole();
+      return;
+    }
+    const newest = list[list.length - 1].id;
+    if (newest < lastTopicId) clearConsole();
+    for (const t of list) {
+      if (t.id > lastTopicId) appendTopicLine(t);
+    }
+    lastTopicId = newest;
+    topics.scrollTop = topics.scrollHeight;
+  }
+
+  // --- status and account ------------------------------------------------------
 
   function showNotice(text) {
     notice.textContent = text;
@@ -119,12 +280,21 @@
   }
 
   function addMessage(text, kind) {
-    const el = document.createElement("div");
-    el.className = `msg ${kind}`;
-    el.textContent = text;
-    log.appendChild(el);
+    const node = document.createElement("div");
+    node.className = `msg ${kind}`;
+    node.textContent = text;
+    log.appendChild(node);
     log.scrollTop = log.scrollHeight;
-    return el;
+    return node;
+  }
+
+  function addStep(text, kind) {
+    const node = document.createElement("div");
+    node.className = `step ${kind}`;
+    node.textContent = text;
+    log.appendChild(node);
+    log.scrollTop = log.scrollHeight;
+    return node;
   }
 
   function formatTime(iso) {
@@ -192,7 +362,12 @@
   }
 
   async function signOut() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch (_) {
+      showNotice("Could not reach the server to sign out.");
+      return;
+    }
     log.innerHTML = "";
     await loadMe();
   }
@@ -200,34 +375,89 @@
   signinForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     signinNote.hidden = true;
-    const res = await fetch("/api/auth/request", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: emailInput.value }),
-    });
-    const body = await res.json().catch(() => ({}));
-    signinNote.textContent = res.ok ? body.message : body.error || "Could not send the link.";
+    try {
+      const res = await fetch("/api/auth/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: emailInput.value }),
+      });
+      const body = await res.json().catch(() => ({}));
+      signinNote.textContent = res.ok ? body.message : body.error || "Could not send the link.";
+    } catch (_) {
+      signinNote.textContent = "Could not reach the server. Try again.";
+    }
     signinNote.hidden = false;
   });
 
   subscribe.addEventListener("click", async () => {
-    const res = await fetch("/api/billing/checkout", { method: "POST" });
-    const body = await res.json().catch(() => ({}));
-    if (res.ok && body.url) {
-      window.location.href = body.url;
-    } else {
-      showNotice(body.error || "Subscriptions are not available right now.");
+    try {
+      const res = await fetch("/api/billing/checkout", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.url) {
+        window.location.href = body.url;
+      } else {
+        showNotice(body.error || "Subscriptions are not available right now.");
+      }
+    } catch (_) {
+      showNotice("Could not reach the server. Try again.");
     }
   });
 
   async function manageSubscription() {
-    const res = await fetch("/api/billing/portal", { method: "POST" });
-    const body = await res.json().catch(() => ({}));
-    if (res.ok && body.url) window.location.href = body.url;
-    else showNotice(body.error || "Could not open billing.");
+    try {
+      const res = await fetch("/api/billing/portal", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.url) window.location.href = body.url;
+      else showNotice(body.error || "Could not open billing.");
+    } catch (_) {
+      showNotice("Could not reach the server. Try again.");
+    }
   }
 
-  async function readStream(res, bubble) {
+  // --- chat stream -------------------------------------------------------------
+
+  function currentBubble() {
+    if (!bubble) {
+      bubble = addMessage("", "bot");
+      thinkingEl = null;
+    }
+    return bubble;
+  }
+
+  function currentThinking() {
+    if (!thinkingEl) {
+      const details = document.createElement("details");
+      details.className = "think";
+      details.open = true;
+      const summary = document.createElement("summary");
+      summary.textContent = "thinking";
+      const body = document.createElement("div");
+      details.append(summary, body);
+      currentBubble().prepend(details);
+      thinkingEl = body;
+    }
+    return thinkingEl;
+  }
+
+  function handleEvent(event) {
+    if (event.type === "text") {
+      currentBubble().append(document.createTextNode(event.text));
+    } else if (event.type === "thinking") {
+      currentThinking().append(document.createTextNode(event.text));
+    } else if (event.type === "tool_call") {
+      // The model's reply before a tool call is done; the next text starts a new bubble.
+      if (bubble && !bubble.textContent && !bubble.querySelector(".think")) bubble.remove();
+      bubble = null;
+      thinkingEl = null;
+      addStep(`→ ${event.name} ${JSON.stringify(event.input)}`, "call");
+    } else if (event.type === "tool_result") {
+      addStep(`← ${event.output}`, event.is_error ? "result-error" : "result");
+    } else if (event.type === "error") {
+      addMessage(event.message, "error");
+    }
+  }
+
+  async function readStream(res) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -241,27 +471,21 @@
         buffer = buffer.slice(cut + 2);
         const line = block.split("\n").find((l) => l.startsWith("data: "));
         if (!line) continue;
-        const event = JSON.parse(line.slice(6));
-        if (event.type === "text") {
-          bubble.textContent += event.text;
-          log.scrollTop = log.scrollHeight;
-        } else if (event.type === "error") {
-          bubble.className = "msg error";
-          bubble.textContent = event.message;
-        }
+        handleEvent(JSON.parse(line.slice(6)));
+        log.scrollTop = log.scrollHeight;
       }
     }
-    if (!bubble.textContent) bubble.remove();
   }
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text || !me.signed_in) return;
+    if (!text || !me.signed_in || send.disabled) return;
     input.value = "";
     showNotice("");
     addMessage(text, "user");
-    const bubble = addMessage("", "bot");
+    bubble = null;
+    thinkingEl = null;
     send.disabled = true;
     try {
       const res = await fetch("/api/chat", {
@@ -271,7 +495,6 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        bubble.remove();
         if (res.status === 402) {
           await loadMe();
           showPaywall(body.resets_at);
@@ -282,11 +505,13 @@
         }
         return;
       }
-      await readStream(res, bubble);
+      await readStream(res);
     } catch (_) {
-      bubble.remove();
       showNotice("Could not reach the server. Check your connection and try again.");
     } finally {
+      if (bubble && !bubble.textContent && !bubble.querySelector(".think")) bubble.remove();
+      bubble = null;
+      thinkingEl = null;
       send.disabled = false;
       input.focus();
       loadMe();
@@ -295,27 +520,35 @@
 
   worldSelect.addEventListener("change", async () => {
     showNotice("");
-    const res = await fetch("/api/world", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ world: worldSelect.value }),
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      showNotice(body.error || "Could not change the world.");
-      worldSelect.value = state ? state.world : "house";
-      return;
+    switchingWorld = true;
+    try {
+      const res = await fetch("/api/world", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ world: worldSelect.value }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        showNotice(body.error || "Could not change the world.");
+        worldSelect.value = state ? state.world : "house";
+        return;
+      }
+      state = await res.json();
+      view = null;
+      log.innerHTML = "";
+      clearConsole();
+      addMessage(`Switched to ${worldSelect.options[worldSelect.selectedIndex].text}.`, "system");
+      updateTelemetry();
+      draw();
+    } catch (_) {
+      showNotice("Could not reach the server. Check your connection and try again.");
+    } finally {
+      switchingWorld = false;
     }
-    state = await res.json();
-    view = null;
-    log.innerHTML = "";
-    addMessage(`Switched to ${worldSelect.options[worldSelect.selectedIndex].text}.`, "system");
-    updatePose();
-    draw();
   });
 
   stopButton.addEventListener("click", () => {
-    fetch("/api/stop", { method: "POST" });
+    fetch("/api/stop", { method: "POST" }).catch(() => showNotice("Could not reach the server to stop the robot."));
   });
 
   account.addEventListener("click", (e) => {
@@ -323,16 +556,18 @@
   });
 
   async function poll() {
+    if (switchingWorld) return;
     try {
       const res = await fetch("/api/state");
       if (res.ok) {
         state = await res.json();
         if (worldSelect.value !== state.world) worldSelect.value = state.world;
-        updatePose();
+        renderTopics(state.topics || []);
+        updateTelemetry();
         draw();
       }
     } catch (_) {
-      pose.textContent = "Lost connection to the server. Retrying…";
+      statusEl.textContent = "lost connection to the server, retrying";
     }
   }
 

@@ -22,13 +22,42 @@
   </header>
 
   <main>
-    <section class="sim">
-      <canvas id="map" width="800" height="600" aria-label="Simulated world"></canvas>
-      <p id="pose" class="readout">Loading…</p>
+    <section class="sim" aria-label="Robot map">
+      <div class="rviz-bar">
+        <span><b>Fixed Frame</b> <code>map</code></span>
+        <span class="legend">
+          <span><i class="sw sw-grid"></i>Grid</span>
+          <span><i class="sw sw-scan"></i>LaserScan /scan</span>
+          <span><i class="sw sw-path"></i>Path /odom</span>
+          <span><i class="sw sw-robot"></i>base_link</span>
+          <span><i class="sw sw-visited"></i>visited</span>
+          <span><i class="sw sw-blocked"></i>blocked</span>
+        </span>
+      </div>
+      <canvas id="map" width="900" height="675" aria-label="Map of the world and the robot"></canvas>
+
+      <div class="telemetry">
+        <div class="panel">
+          <h3>/cmd_vel <span class="pub">geometry_msgs/TwistStamped</span></h3>
+          <div class="bar-row"><span>linear.x</span><div class="bar"><i id="bar-lin"></i></div><b id="val-lin">0.000</b></div>
+          <div class="bar-row"><span>angular.z</span><div class="bar"><i id="bar-ang"></i></div><b id="val-ang">0.000</b></div>
+          <p id="status" class="status idle">idle</p>
+        </div>
+        <div class="panel">
+          <h3>/odom <span class="pub">nav_msgs/Odometry</span></h3>
+          <p class="big" id="odom">x 0.00 m · y 0.00 m</p>
+          <p class="muted" id="odom-yaw">heading 0.00 rad</p>
+        </div>
+        <div class="panel">
+          <h3>/scan <span class="pub">sensor_msgs/LaserScan</span></h3>
+          <p class="big" id="scan">no data</p>
+          <p class="muted" id="scan-count">0 beams</p>
+        </div>
+      </div>
       <p class="hint">Try: “move forward 1 meter”, “go in a circle”, “how does the robot know where it is?”</p>
     </section>
 
-    <section class="chat" aria-label="Chat with Claude">
+    <section class="side" aria-label="Chat with Claude">
       <div id="signin" class="card" hidden>
         <h2>Sign in to chat</h2>
         <p class="muted">Enter your email and we will send a one-time sign-in link. No password needed.</p>
@@ -45,7 +74,12 @@
         <button id="subscribe" type="button">Subscribe for unlimited chat</button>
       </div>
 
+      <div class="pane-title">Claude: thinking and tool calls</div>
       <div id="log" class="log"></div>
+
+      <div class="pane-title">Topics <span class="muted">(simulated ROS graph)</span></div>
+      <div id="topics" class="console" aria-live="off"></div>
+
       <form id="form">
         <input id="input" type="text" autocomplete="off" placeholder="Tell the robot what to do" maxlength="2000">
         <button id="send" type="submit">Send</button>

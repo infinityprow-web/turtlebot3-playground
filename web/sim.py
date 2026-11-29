@@ -1,12 +1,17 @@
-"""TurtleBot3-style simulator for the web demo. Pure Python, no ROS.
-
-Behavior follows claude_turtlebot3/node.py and server.py: the same speed and duration limits, the same
-0.3 m stop margin, and the same 0.25 m memory cells. Lidar is simulated by ray casting against wall segments.
 """
+TurtleBot3-style simulator for the web demo.
+
+Pure Python, no ROS.
+
+Behavior follows claude_turtlebot3/node.py and server.py: the same speed and duration limits, the
+same 0.3 m stop margin, and the same 0.25 m memory cells. Lidar is simulated by ray casting against
+wall segments.
+"""
+
+from collections import deque
 import math
 import threading
 import time
-from collections import deque
 
 MAX_LINEAR_MPS = 0.2
 MAX_ANGULAR_RPS = 1.0
@@ -25,6 +30,15 @@ TURN_MAX_SPEED = 1.0
 STEP_S = 0.02
 TRAIL_SPACING_M = 0.05
 TRAIL_MAX = 2000
+TOPIC_LOG_MAX = 300
+TOPIC_SNAPSHOT = 60
+ODOM_LOG_PERIOD_S = 0.25
+SCAN_LOG_PERIOD_S = 0.5
+
+# Names and types the page shows for the simulated ROS graph. They match the real bringup nodes.
+CMD_TOPIC = ('/cmd_vel', 'geometry_msgs/msg/TwistStamped', '/move_turtlebot3')
+ODOM_TOPIC = ('/odom', 'nav_msgs/msg/Odometry', '/turtlebot3_node')
+SCAN_TOPIC = ('/scan', 'sensor_msgs/msg/LaserScan', '/hlds_laser_publisher')
 
 
 def wrap(angle):
@@ -55,14 +69,20 @@ def _ray_distance(x, y, angle, walls):
 def _segment_distance(px, py, x1, y1, x2, y2):
     ex, ey = x2 - x1, y2 - y1
     length_sq = ex * ex + ey * ey
-    s = 0.0 if length_sq == 0 else max(0.0, min(1.0, ((px - x1) * ex + (py - y1) * ey) / length_sq))
+    s = (
+        0.0
+        if length_sq == 0
+        else max(0.0, min(1.0, ((px - x1) * ex + (py - y1) * ey) / length_sq))
+    )
     return math.hypot(px - (x1 + s * ex), py - (y1 + s * ey))
 
 
 def _beam_degrees(center=None):
-    """Beam angles in degrees relative to the heading, one degree apart.
+    """
+    Beam angles in degrees relative to the heading, one degree apart.
 
-    With `center` (radians), only the 30 degrees either side of it, ordered from the right edge to the left edge.
+    With `center` (radians), only the 30 degrees either side of it, ordered from the right edge to
+    the left edge.
     """
     if center is None:
         return list(range(-180, 180))
@@ -79,7 +99,7 @@ class SimRobot:
     def __init__(self, world, realtime=True):
         self.world = world
         self.realtime = realtime
-        self.state_lock = threading.Lock()   # guards pose, trail and memory
+        self.state_lock = threading.Lock()  # guards pose, trail and memory
         self.motion_lock = threading.Lock()  # one motion at a time, like node.py
         self.stop_event = threading.Event()
         self.x0, self.y0, self.yaw0 = world.start
@@ -88,6 +108,62 @@ class SimRobot:
         self.visited = {_cell(0.0, 0.0)}
         self.blocked = set()
         self.events = deque(maxlen=MEMORY_EVENTS)
+        self.cmd = (0.0, 0.0)  # last velocity published on /cmd_vel
+        self.topic_log = deque(maxlen=TOPIC_LOG_MAX)
+        self.topic_seq = 0
+        self._last_odom_log = -math.inf
+        self._last_scan_log = -math.inf
+
+    # --- simulated ROS messages -------------------------------------------------
+
+    def log_topic(self, topic, msg_type, publisher, text):
+        """Record one simulated ROS message for the page's topic console."""
+        self.topic_seq += 1
+        self.topic_log.append(
+            {
+                'id': self.topic_seq,
+                'time': time.time(),
+                'topic': topic,
+                'type': msg_type,
+                'publisher': publisher,
+                'text': text,
+            }
+        )
+
+    def _set_cmd(self, linear, angular):
+        if (linear, angular) == self.cmd:
+            return
+        self.cmd = (linear, angular)
+        topic, msg_type, publisher = CMD_TOPIC
+        text = f'linear.x={linear:.3f}  angular.z={angular:.3f}'
+        self.log_topic(topic, msg_type, publisher, text)
+
+    def _log_odom(self, force=False):
+        now = time.monotonic()
+        if not force and now - self._last_odom_log < ODOM_LOG_PERIOD_S:
+            return
+        self._last_odom_log = now
+        rx, ry = self._rel(self.x, self.y)
+        topic, msg_type, publisher = ODOM_TOPIC
+        self.log_topic(
+            topic,
+            msg_type,
+            publisher,
+            f'x={rx:.3f}  y={ry:.3f}  yaw={wrap(self.yaw - self.yaw0):.3f}',
+        )
+
+    def _log_scan(self, ranges):
+        now = time.monotonic()
+        if now - self._last_scan_log < SCAN_LOG_PERIOD_S:
+            return
+        self._last_scan_log = now
+        hits = [r for r in ranges if r is not None]
+        if hits:
+            text = f'{len(ranges)} beams, nearest {min(hits):.2f} m'
+        else:
+            text = f'{len(ranges)} beams, nothing within {LIDAR_RANGE_M} m'
+        topic, msg_type, publisher = SCAN_TOPIC
+        self.log_topic(topic, msg_type, publisher, text)
 
     # --- physics and sensing -------------------------------------------------
 
@@ -100,16 +176,24 @@ class SimRobot:
             time.sleep(STEP_S)
 
     def _integrate(self, linear, angular):
-        """Advance one step. Returns False, with the pose unchanged, if the step would enter a wall."""
+        """
+        Advance one step.
+
+        Returns False, with the pose unchanged, if the step would enter a wall.
+        """
+        self._set_cmd(linear, angular)
         with self.state_lock:
             mid = self.yaw + angular * STEP_S / 2
             nx = self.x + linear * math.cos(mid) * STEP_S
             ny = self.y + linear * math.sin(mid) * STEP_S
-            clearance = min((_segment_distance(nx, ny, *w) for w in self.world.walls), default=math.inf)
+            clearance = min(
+                (_segment_distance(nx, ny, *w) for w in self.world.walls), default=math.inf
+            )
             if linear and clearance < ROBOT_RADIUS_M:
                 return False
             self.x, self.y = nx, ny
             self.yaw = wrap(self.yaw + angular * STEP_S)
+            self._log_odom()
             last_x, last_y = self.trail[-1]
             if math.hypot(nx - last_x, ny - last_y) >= TRAIL_SPACING_M:
                 self.trail.append((nx, ny))
@@ -122,7 +206,9 @@ class SimRobot:
 
     def _ranges(self, x, y, yaw, center=None):
         """(degrees, distance or None) for each beam, as in _beam_degrees."""
-        return [(deg, self._distance(x, y, yaw, math.radians(deg))) for deg in _beam_degrees(center)]
+        return [
+            (deg, self._distance(x, y, yaw, math.radians(deg))) for deg in _beam_degrees(center)
+        ]
 
     def _current_pose(self):
         with self.state_lock:
@@ -130,98 +216,139 @@ class SimRobot:
 
     def _seen_ahead(self, center):
         x, y, yaw = self._current_pose()
-        return [d for _, d in self._ranges(x, y, yaw, center) if d is not None]
+        ranges = [d for _, d in self._ranges(x, y, yaw, center)]
+        self._log_scan(ranges)
+        return [d for d in ranges if d is not None]
 
     def _mark_blocked(self, distance, behind):
         with self.state_lock:
             heading = self.yaw + (math.pi if behind else 0.0)
-            bx, by = self._rel(self.x + distance * math.cos(heading), self.y + distance * math.sin(heading))
+            bx, by = self._rel(
+                self.x + distance * math.cos(heading), self.y + distance * math.sin(heading)
+            )
             self.blocked.add(_cell(bx, by))
 
     # --- motion ----------------------------------------------------------------
 
-    def move(self, distance, direction):
-        """Drive `distance` meters forward (direction 1) or backward (-1), stopping short of obstacles."""
+    def _move(self, distance, direction):
+        """
+        Drive `distance` meters: forward for direction 1, backward for -1.
+
+        The move stops short of obstacles.
+        """
         sector = 0.0 if direction > 0 else math.pi
+        self.stop_event.clear()
+        start_x, start_y, _ = self._current_pose()
+        traveled = 0.0
+        while distance - traveled >= 0.005:
+            if self.stop_event.is_set():
+                return 'Error: stopped'
+            seen = self._seen_ahead(sector)
+            if seen and min(seen) <= STOP_MARGIN_M:
+                self._mark_blocked(min(seen), behind=direction < 0)
+                return f'Stopped after {traveled:.2f} m: obstacle {min(seen):.2f} m away'
+            remaining = distance - traveled
+            speed = direction * max(0.02, min(MAX_LINEAR_MPS, 0.5 * remaining))
+            if not self._integrate(speed, 0.0):
+                return f'Stopped after {traveled:.2f} m: hit a wall'
+            self._sleep()
+            x, y, _ = self._current_pose()
+            traveled = math.hypot(x - start_x, y - start_y)
+        return f'moved {traveled:.2f} m of {distance:.2f} m'
+
+    def move(self, distance, direction):
         with self.motion_lock:
-            self.stop_event.clear()
-            start_x, start_y, _ = self._current_pose()
-            traveled = 0.0
-            while distance - traveled >= 0.005:
-                if self.stop_event.is_set():
-                    return "Error: stopped"
-                seen = self._seen_ahead(sector)
+            try:
+                return self._move(distance, direction)
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
+
+    def _drive(self, linear, angular, seconds, sector_center):
+        """
+        Hold a velocity for `seconds`, then stop.
+
+        Linear motion halts early if an obstacle is within STOP_MARGIN_M in the sector at
+        `sector_center` (relative to the heading).
+        """
+        self.stop_event.clear()
+        elapsed = 0.0
+        while elapsed < seconds - 1e-9:
+            if self.stop_event.is_set():
+                return 'Error: stopped'
+            if linear:
+                seen = self._seen_ahead(sector_center)
                 if seen and min(seen) <= STOP_MARGIN_M:
-                    self._mark_blocked(min(seen), behind=direction < 0)
-                    return f"Stopped after {traveled:.2f} m: obstacle {min(seen):.2f} m away"
-                remaining = distance - traveled
-                speed = direction * max(0.02, min(MAX_LINEAR_MPS, 0.5 * remaining))
-                if not self._integrate(speed, 0.0):
-                    return f"Stopped after {traveled:.2f} m: hit a wall"
-                self._sleep()
-                x, y, _ = self._current_pose()
-                traveled = math.hypot(x - start_x, y - start_y)
-            return f"moved {traveled:.2f} m of {distance:.2f} m"
+                    return f'stopped after {elapsed:.2f} s: obstacle {min(seen):.2f} m away'
+            if not self._integrate(linear, angular):
+                return f'stopped after {elapsed:.2f} s: hit a wall'
+            self._sleep()
+            elapsed += STEP_S
+        return f'drove for {elapsed:.2f} s'
 
     def drive(self, linear, angular, seconds, sector_center):
-        """Hold a velocity for `seconds`, then stop. Linear motion halts early if an obstacle is within
-        STOP_MARGIN_M in the sector at `sector_center` (relative to the heading)."""
         with self.motion_lock:
-            self.stop_event.clear()
-            elapsed = 0.0
-            while elapsed < seconds - 1e-9:
-                if self.stop_event.is_set():
-                    return "Error: stopped"
-                if linear:
-                    seen = self._seen_ahead(sector_center)
-                    if seen and min(seen) <= STOP_MARGIN_M:
-                        return f"stopped after {elapsed:.2f} s: obstacle {min(seen):.2f} m away"
-                if not self._integrate(linear, angular):
-                    return f"stopped after {elapsed:.2f} s: hit a wall"
-                self._sleep()
-                elapsed += STEP_S
-            return f"drove for {elapsed:.2f} s"
+            try:
+                return self._drive(linear, angular, seconds, sector_center)
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
 
-    def turn_to(self, angle):
+    def _turn_to(self, angle):
         """Turn in place to heading `angle` (radians, measured from the heading at the start)."""
         target = wrap(self.yaw0 + angle)
+        self.stop_event.clear()
+        elapsed = 0.0
+        while True:
+            if self.stop_event.is_set():
+                return 'Error: stopped'
+            _, _, yaw = self._current_pose()
+            error = wrap(target - yaw)
+            if abs(error) < TURN_TOLERANCE_RAD:
+                return f'target angle reached with {error:.3f} rad left'
+            if elapsed > TURN_TIMEOUT_S:
+                return f'Error: timed out after {TURN_TIMEOUT_S:.0f} s, {error:.3f} rad left'
+            command = max(-TURN_MAX_SPEED, min(TURN_MAX_SPEED, 1.5 * error))
+            if abs(command) < 0.1:
+                command = 0.1 if error > 0 else -0.1
+            self._integrate(0.0, command)
+            self._sleep()
+            elapsed += STEP_S
+
+    def turn_to(self, angle):
         with self.motion_lock:
-            self.stop_event.clear()
-            elapsed = 0.0
-            while True:
-                if self.stop_event.is_set():
-                    return "Error: stopped"
-                _, _, yaw = self._current_pose()
-                error = wrap(target - yaw)
-                if abs(error) < TURN_TOLERANCE_RAD:
-                    return f"target angle reached with {error:.3f} rad left"
-                if elapsed > TURN_TIMEOUT_S:
-                    return f"Error: timed out after {TURN_TIMEOUT_S:.0f} s, {error:.3f} rad left"
-                command = max(-TURN_MAX_SPEED, min(TURN_MAX_SPEED, 1.5 * error))
-                if abs(command) < 0.1:
-                    command = 0.1 if error > 0 else -0.1
-                self._integrate(0.0, command)
-                self._sleep()
-                elapsed += STEP_S
+            try:
+                return self._turn_to(angle)
+            finally:
+                self._set_cmd(0.0, 0.0)
+                self._log_odom(force=True)
 
     def stop(self):
         self.stop_event.set()
-        return "stopped"
+        return 'stopped'
 
     # --- readings and memory -------------------------------------------------
 
     def pose(self):
         x, y, yaw = self._current_pose()
         rx, ry = self._rel(x, y)
-        return {"x": round(rx, 3), "y": round(ry, 3), "heading_rad": round(wrap(yaw - self.yaw0), 3)}
+        return {
+            'x': round(rx, 3),
+            'y': round(ry, 3),
+            'heading_rad': round(wrap(yaw - self.yaw0), 3),
+        }
 
     def sector_ranges(self, center):
         x, y, yaw = self._current_pose()
-        return [d for _, d in self._ranges(x, y, yaw, center)]
+        ranges = [d for _, d in self._ranges(x, y, yaw, center)]
+        self._log_scan(ranges)
+        return ranges
 
     def all_ranges(self):
         x, y, yaw = self._current_pose()
-        return [[deg, d] for deg, d in self._ranges(x, y, yaw)]
+        beams = self._ranges(x, y, yaw)
+        self._log_scan([d for _, d in beams])
+        return [[deg, d] for deg, d in beams]
 
     def record(self, text):
         """Mark the current cell visited, log the action, and return the action's text."""
@@ -232,14 +359,16 @@ class SimRobot:
 
     def memory(self):
         def to_m(cells):
-            return sorted([round(i * MEMORY_CELL_M, 2), round(j * MEMORY_CELL_M, 2)] for i, j in cells)
+            return sorted(
+                [round(i * MEMORY_CELL_M, 2), round(j * MEMORY_CELL_M, 2)] for i, j in cells
+            )
 
         with self.state_lock:
             return {
-                "cell_size_m": MEMORY_CELL_M,
-                "visited_m": to_m(self.visited),
-                "blocked_m": to_m(self.blocked),
-                "events": list(self.events),
+                'cell_size_m': MEMORY_CELL_M,
+                'visited_m': to_m(self.visited),
+                'blocked_m': to_m(self.blocked),
+                'events': list(self.events),
             }
 
     def reset_memory(self):
@@ -247,21 +376,35 @@ class SimRobot:
             self.visited.clear()
             self.blocked.clear()
             self.events.clear()
-        return "memory cleared"
+        return 'memory cleared'
 
     def snapshot(self):
         """Everything the page needs to draw the world and the robot."""
         x, y, yaw = self._current_pose()
         with self.state_lock:
             trail = list(self.trail)
+            visited = list(self.visited)
+            blocked = list(self.blocked)
         return {
-            "world": self.world.id,
-            "walls": self.world.walls,
-            "bounds": self.world.bounds,
-            "x": x,
-            "y": y,
-            "yaw": yaw,
-            "trail": trail,
-            "beams": [[deg, d] for deg, d in self._ranges(x, y, yaw)],
-            "pose": self.pose(),
+            'world': self.world.key,
+            'walls': self.world.walls,
+            'bounds': self.world.bounds,
+            'x': x,
+            'y': y,
+            'yaw': yaw,
+            'origin': [self.x0, self.y0],
+            'trail': trail,
+            'beams': [[deg, d] for deg, d in self._ranges(x, y, yaw)],
+            'pose': self.pose(),
+            'cmd': {'linear': self.cmd[0], 'angular': self.cmd[1]},
+            'busy': self.motion_lock.locked(),
+            'memory': {
+                'visited': [self._world_cell(c) for c in visited],
+                'blocked': [self._world_cell(c) for c in blocked],
+            },
+            'topics': list(self.topic_log)[-TOPIC_SNAPSHOT:],
         }
+
+    def _world_cell(self, cell):
+        i, j = cell
+        return [round(i * MEMORY_CELL_M + self.x0, 3), round(j * MEMORY_CELL_M + self.y0, 3)]

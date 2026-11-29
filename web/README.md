@@ -15,7 +15,11 @@ parent folder, which controls a real robot.
   Switching resets your robot and your chat.
 - **Chat with Claude.** Ask it to move, turn, scan, drive in a circle, or explain how the robot works and what ROS 2
   is. Replies are short.
-- **Watch the map.** The trail is where the robot has been. The faint blue lines are lidar beams.
+- **Watch the robot.** The map is drawn like RViz: the green path is the robot's odometry, the red points are lidar
+  hits, and the axes show the robot's frame. Live `/cmd_vel`, `/odom`, and `/scan` values sit below the map, and a
+  simulated topic console shows each message as it is published.
+- **See the reasoning.** The chat shows the model's text and tool calls as they happen. Set `WEB_SHOW_THINKING=1` to
+  stream its extended thinking too.
 - **Stop** halts the robot at any time.
 
 Claude only controls the robot. Requests for anything else (rewriting a document, writing code) get a short reply

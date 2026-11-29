@@ -1,4 +1,17 @@
+# Python
 __pycache__/
 *.pyc
-.env
 .pytest_cache/
+.venv/
+
+# Secrets and local state (never commit)
+.env
+.chat_usage.json
+web/.env
+
+# Editor and ROS build output
+.vscode/
+.claude/settings.local.json
+build/
+install/
+log/

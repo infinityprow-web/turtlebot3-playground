@@ -1,119 +1,149 @@
-# AI Chatbot That Moves Around a TurtleBot3
+# TurtleBot3 Playground
 
-Talk to an AI chatbot and it drives a TurtleBot3 through the official House and Empty worlds. Ask it to move
-somewhere, follow a curve, or check what is around it, and it decides which robot commands to run, runs them in a
-physics simulation, and reports back. The map, the robot, and its lidar readings update live in your browser.
+**Chat with Claude, and watch it drive a TurtleBot3 in the official House and Empty worlds.**
 
-It is also a learning tool. Ask it how the robot knows where it is, or what ROS 2 is, and it explains in plain words.
+Ask it to move, turn, follow a curve, or check what's around it. Claude picks the robot commands, the simulator runs
+them, and the map, lidar, and velocity topics update live in your browser. The map is drawn in the style of RViz, the ROS 2
+visualiser, so you can see what the robot sees.
 
-Nothing to install: the simulator runs on the server, and the page is all you need.
+It is also a learning tool. Ask *"How does the robot know where it is?"* or *"What is ROS 2?"* and it explains in
+plain words, using the same topics and messages a real TurtleBot3 uses.
 
-## What it can do
+**Live demo:** https://turtlebot3-playground.onrender.com
 
-- **Move with intent.** Forward and backward moves in meters, turns to an absolute heading, and timed drives at a
-  set speed. It can also combine linear and angular speed to drive circles and arcs.
-- **Sense before it moves.** A simulated 360° lidar (0.12 m to 3.5 m) feeds the chatbot. It can scan the area in
-  front or all around, and it stops 0.3 m short of anything in its path.
-- **Remember.** It keeps a map of the cells it has visited and the spots where it was blocked, so it can avoid
-  retrying a dead end.
-- **Explain briefly.** Replies are short and plain, not a log of every command it ran.
+![The playground map, with live telemetry for /cmd_vel, /odom and /scan](docs/map-and-telemetry.png)
 
-## Accounts and pricing
+## Features
 
-- Sign in with your email. There is no password: we send a one-time link.
+- **Move with intent.** Forward and backward moves in meters, turns to an absolute heading, and timed drives at a set
+  speed. Combine linear and angular speed to drive circles and arcs.
+- **Sense before it moves.** A simulated 360° lidar (0.12 m to 3.5 m) feeds Claude. It scans the area ahead or all
+  around, and it stops 0.3 m short of anything in its path.
+- **Remember.** The robot keeps a 0.25 m grid of the cells it has visited and the spots where it was blocked, so it
+  does not retry a dead end.
+- **RViz-style map.** Occupancy-map colours, a 1 m grid, the robot's base_link axes, the odometry path, and lidar hits
+  as points, with a scale bar.
+- **Live ROS-style topics.** `/cmd_vel`, `/odom`, and `/scan` are shown with their message types and publishers, with
+  live bars and readings.
+- **See the reasoning.** The chat shows Claude's text and each tool call and result as they happen. Optional extended
+  thinking streams the model's reasoning too.
+- **Accounts and subscriptions.** Email sign-in (no password), a free tier, and a Stripe subscription for unlimited chat.
+
+## Pricing
+
+- Sign in with your email. We send a one-time link, so there is no password to remember.
 - Each account gets **25 free chat messages every 12 hours**. The page shows how many are left and when they refill.
-- **Subscribe** through Stripe for unlimited chat. Card details are entered only on Stripe's pages.
-- Viewing the map doesn't need an account. Chatting does.
+- **Subscribe** through Stripe for unlimited chat. Card details are entered only on Stripe's pages, and the site never
+  stores them.
+- Viewing the map is free and needs no account.
+
+The operator sets the subscription price in Stripe. See [Stripe setup](web/README.md#stripe-setup) to connect your own
+account.
 
 ## Worlds
 
-- **House:** the official TurtleBot3 house layout, with rooms, doors, and walls.
+- **House:** the official TurtleBot3 house, with its walls taken from the official model.
 - **Empty world:** the official empty world, with no walls.
 
-## Learning ROS 2 with the chatbot
+## Quick start (run it locally)
 
-ROS 2 is a robot software framework. Small programs called **nodes** pass messages to each other on named
-**topics**. A node that sends messages is a *publisher*, and one that receives them is a *subscriber*.
-
-On a real TurtleBot3, the control node `move_turtlebot3` works like this:
-
-| Topic | Direction | Message | What it means |
-| --- | --- | --- | --- |
-| `/cmd_vel` | node publishes | `TwistStamped` | Speed commands: how fast to drive forward and how fast to turn |
-| `/odom` | node subscribes | `Odometry` | Where the robot is, from its wheels |
-| `/scan` | node subscribes | `LaserScan` | What the lidar sees, one distance per beam |
-
-The chatbot's tools follow the same pattern. A tool such as `set_velocity` sends speed commands, like `/cmd_vel`,
-and `get_pose` and `scan_front` read back the same kinds of data as `/odom` and `/scan`. The web demo simulates
-the robot in plain Python rather than running ROS 2 itself, but it keeps this design, so what you learn here applies
-to real ROS 2 robots.
-
-Try asking the chatbot: *"How does the robot know where it is?"* or *"What is ROS 2?"*
-
-## Simulation
-
-The robot lives in a physics-based simulation on the server. It uses differential-drive motion with the same speed
-and stop limits as a real TurtleBot3 (0.2 m/s linear, 1.0 rad/s angular, 0.3 m stop margin), and the lidar works by
-ray casting against the walls of the official worlds. Each signed-in account gets its own robot, and the simulation
-resets when you switch worlds.
-
-## Website
-
-Live site: _link coming soon_. Once the site is deployed, the address goes here.
-
-You don't need an API key to use the live site. The server uses the project's own key, so visitors only need a
-browser and an email address.
-
-## Terminal chat
-
-Prefer the terminal? Download the single file `web/terminal.py`. It has no API key in it. Install httpx and run it:
-
-```bash
-pip install httpx
-python terminal.py --site https://YOUR-PLAYGROUND-ADDRESS
-```
-
-Sign in with your email and the 6-digit code we send. Your messages are answered by the playground server, which holds
-the key. The 25-free-messages-per-12-hours rule and the subscription apply in the terminal too.
-
-## Run it locally
-
-Requires Python 3.12, a Postgres database, and an Anthropic API key.
+You need Python 3.12, a Postgres database, and an Anthropic API key.
 
 ```bash
 pip install -r web/requirements.txt
 export DATABASE_URL=postgresql://user:password@localhost/turtlebot3
 export ANTHROPIC_API_KEY=your-key-here
-export PRINT_LOGIN_LINKS=1
+export PRINT_LOGIN_LINKS=1          # prints sign-in codes in the terminal instead of emailing them
 uvicorn web.app:app --port 8000
 ```
 
-`PRINT_LOGIN_LINKS=1` prints sign-in links in the terminal instead of emailing them, which is handy locally.
-Open http://localhost:8000. To run the tests, set `TEST_DATABASE_URL` to a database you can write to, then run
-`pytest web/tests`.
+Open <http://localhost:8000>. To chat from a terminal instead, run `python web/terminal.py` in a second window. The
+terminal client needs only `httpx` and holds no API key.
 
-## Deploy on Render
+See [web/README.md](web/README.md) for every setting, the Stripe setup, and the file list.
 
-`render.yaml` describes the service. In Render, choose **New → Blueprint**, pick this repo, and fill in the secrets it
-asks for:
+## Deploy to Render
 
-- `ANTHROPIC_API_KEY`, `DATABASE_URL` (a free external Postgres such as Neon or Supabase), `PUBLIC_BASE_URL` (your
-  Render address), `RESEND_API_KEY` and `EMAIL_FROM` (for sign-in emails), and `STRIPE_SECRET_KEY`,
-  `STRIPE_PRICE_ID`, and `STRIPE_WEBHOOK_SECRET` (for subscriptions).
+[`render.yaml`](render.yaml) describes the service: it installs `web/requirements.txt` and runs uvicorn behind Render's
+proxy. Set these secrets in the Render dashboard:
 
-Add a Stripe webhook endpoint at `PUBLIC_BASE_URL/api/stripe/webhook`. The full steps are in
-[web/README.md](web/README.md#stripe-setup). Each push to `main` redeploys.
+| Variable | Purpose |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude API key (server-side only) |
+| `DATABASE_URL` | Postgres connection string |
+| `PUBLIC_BASE_URL` | Your public address, used in sign-in links and Stripe return pages |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Sends sign-in emails |
+| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Subscriptions |
 
-Every chat message uses your Anthropic API credits. The per-account free window limits that, and you should also set a
-spending limit in the Anthropic console.
+## Architecture
 
-## Learn more
+```
+browser ──► FastAPI/Starlette (web/app.py) ──► Claude Messages API (tool use)
+   │                 │                                   │
+   │  polls /api/state, streams /api/chat (SSE)          │ tool calls
+   │                 ▼                                   ▼
+   └── map, topics  SimRobot (web/sim.py) ◄──── tools (web/tools.py)
+                     ray-cast lidar · differential-drive motion · 0.25 m memory
+                     │
+                     ▼
+                  Postgres (accounts, sessions, usage, subscriptions)
+```
 
-[web/README.md](web/README.md) covers the settings, the Stripe setup, how the simulator and tool loop work, the file
-layout, and the known limits.
+- `web/sim.py` simulates the robot in pure Python and publishes simulated topics for the page.
+- `web/tools.py` defines the tools Claude sees. Names and limits match the ROS package.
+- `web/app.py` serves the page, runs the Claude tool loop in a worker thread, and streams events.
+- `web/static/` is the page: an RViz-style map, live telemetry, the topic console, and the chat. No build step.
+
+## ROS 2 package
+
+The same tools also control a real TurtleBot3 through ROS 2. The package lives in [`claude_turtlebot3/`](claude_turtlebot3/).
+
+Requires ROS 2 Jazzy and a TurtleBot3 publishing `/odom` and `/scan`.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select claude_turtlebot3
+source install/setup.bash
+colcon test --packages-select claude_turtlebot3
+```
+
+Chat with Claude, which drives the robot through the MCP server. Put `ANTHROPIC_API_KEY` in
+`claude_turtlebot3/.env`, or export it:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+PYTHONPATH=$PWD/.venv/lib/python3.12/site-packages:$PYTHONPATH /usr/bin/python3 claude_turtlebot3/claude_client.py
+```
+
+| Module | Role |
+| --- | --- |
+| `claude_turtlebot3/node.py` | The ROS node. Publishes `/cmd_vel`, stores odometry and the latest scan. |
+| `claude_turtlebot3/server.py` | The MCP server that exposes the robot tools. |
+| `claude_turtlebot3/claude_client.py` | The terminal chat loop, with a 25-message window. |
+
+## Tests
+
+```bash
+pytest web/tests                 # simulator and tools; database tests are skipped without a database
+TEST_DATABASE_URL=postgresql://user:password@localhost/turtlebot3_test pytest web/tests   # everything
+pytest test                      # ROS package style checks (flake8, pep257)
+```
+
+## Limits and known gaps
+
+- **Simulation only.** The simulator is not Gazebo or ROS 2. It follows the same speed, stop and memory limits as the
+  real robot, and it simulates the lidar by ray casting against the walls.
+- **Obstacles to the side are not checked** by the move tools, the same as the real robot.
+- **Chat history is kept in memory.** Restarting the server clears chat history and robot positions. Accounts, usage
+  and subscriptions are stored in Postgres.
+- **Rate limits use the client IP.** Run behind a reverse proxy with `--proxy-headers --forwarded-allow-ips '*'`.
+- **Add a Terms and Privacy page** before you take payments.
 
 ## Credits
 
-The House and Empty worlds come from the official
-[TurtleBot3 simulations by ROBOTIS](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under
-Apache-2.0. The House walls are extracted from the official model.
+The worlds and the House walls come from the TurtleBot3 simulations by ROBOTIS,
+[turtlebot3_simulations](https://github.com/ROBOTIS-GIT/turtlebot3_simulations), licensed under Apache-2.0.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

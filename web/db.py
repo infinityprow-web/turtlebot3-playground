@@ -1,11 +1,13 @@
-"""Postgres storage for accounts, sign-in, usage windows, and subscriptions.
-
-Every write that enforces a limit is a single SQL statement, so two requests at the same time cannot both spend
-the last message in a window.
 """
+Postgres storage for accounts, sign-in, usage windows, and subscriptions.
+
+Every write that enforces a limit is a single SQL statement, so two requests at the same time
+cannot both spend the last message in a window.
+"""
+
+from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
 
 import psycopg
 
@@ -45,7 +47,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 """
 
-ACTIVE_STATUSES = ("active", "trialing")
+ACTIVE_STATUSES = ('active', 'trialing')
 
 
 def hash_secret(value):
@@ -66,27 +68,37 @@ class Store:
     # --- sign-in -------------------------------------------------------------
 
     def create_login_token(self, email, now, secret=None):
-        """Store a single-use login secret for `email` and return it. The secret is random unless the caller gives
-        one (the terminal sign-in uses "email:code" so the same code cannot match two accounts)."""
+        """
+        Store a single-use login secret for `email` and return it.
+
+        The secret is random unless the caller gives one (the terminal sign-in uses "email:code" so
+        the same code cannot match two accounts).
+        """
         raw = secret or secrets.token_urlsafe(32)
         with self.connect() as conn:
             user_id = conn.execute(
-                "INSERT INTO users (email) VALUES (%s) ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email "
-                "RETURNING id",
+                'INSERT INTO users (email) VALUES (%s) ON CONFLICT (email) DO UPDATE SET email = '
+                'EXCLUDED.email '
+                'RETURNING id',
                 (email,),
             ).fetchone()[0]
             conn.execute(
-                "INSERT INTO login_tokens (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                'INSERT INTO login_tokens (token_hash, user_id, expires_at) VALUES (%s, %s, %s)',
                 (hash_secret(raw), user_id, now + LOGIN_TOKEN_TTL),
             )
         return raw
 
     def consume_login_token(self, raw, now):
-        """Use a login token once. Returns the user id, or None if it is unknown, used, or expired."""
+        """
+        Use a login token once.
+
+        Returns the user id, or None if it is unknown, used, or expired.
+        """
         with self.connect() as conn:
             row = conn.execute(
-                "UPDATE login_tokens SET used = true WHERE token_hash = %s AND used = false AND expires_at > %s "
-                "RETURNING user_id",
+                'UPDATE login_tokens SET used = true WHERE token_hash = %s AND used = false AND '
+                'expires_at > %s '
+                'RETURNING user_id',
                 (hash_secret(raw), now),
             ).fetchone()
         return row[0] if row else None
@@ -95,7 +107,7 @@ class Store:
         raw = secrets.token_urlsafe(32)
         with self.connect() as conn:
             conn.execute(
-                "INSERT INTO sessions (id_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                'INSERT INTO sessions (id_hash, user_id, expires_at) VALUES (%s, %s, %s)',
                 (hash_secret(raw), user_id, now + SESSION_TTL),
             )
         return raw
@@ -106,29 +118,34 @@ class Store:
             return None
         with self.connect() as conn:
             return conn.execute(
-                "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id "
-                "WHERE s.id_hash = %s AND s.expires_at > %s",
+                'SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id '
+                'WHERE s.id_hash = %s AND s.expires_at > %s',
                 (hash_secret(raw), now),
             ).fetchone()
 
     def delete_session(self, raw):
         if raw:
             with self.connect() as conn:
-                conn.execute("DELETE FROM sessions WHERE id_hash = %s", (hash_secret(raw),))
+                conn.execute('DELETE FROM sessions WHERE id_hash = %s', (hash_secret(raw),))
 
     # --- usage limits --------------------------------------------------------
 
     def is_subscribed(self, user_id):
         with self.connect() as conn:
-            return conn.execute(
-                "SELECT 1 FROM subscriptions WHERE user_id = %s AND status = ANY(%s)",
-                (user_id, list(ACTIVE_STATUSES)),
-            ).fetchone() is not None
+            return (
+                conn.execute(
+                    'SELECT 1 FROM subscriptions WHERE user_id = %s AND status = ANY(%s)',
+                    (user_id, list(ACTIVE_STATUSES)),
+                ).fetchone()
+                is not None
+            )
 
     def spend_message(self, user_id, now):
-        """Count one chat message against the free window.
+        """
+        Count one chat message against the free window.
 
-        Returns (allowed, messages_used, resets_at). The reset, check and increment happen in one statement.
+        Returns (allowed, messages_used, resets_at). The reset, check and increment happen in one
+        statement.
         """
         cutoff = now - WINDOW
         with self.connect() as conn:
@@ -143,12 +160,12 @@ class Store:
                 WHERE usage.window_start <= %(cutoff)s OR usage.messages_used < %(limit)s
                 RETURNING messages_used, window_start
                 """,
-                {"u": user_id, "now": now, "cutoff": cutoff, "limit": FREE_MESSAGES_PER_WINDOW},
+                {'u': user_id, 'now': now, 'cutoff': cutoff, 'limit': FREE_MESSAGES_PER_WINDOW},
             ).fetchone()
             if row:
                 return True, row[0], row[1] + WINDOW
             used, window_start = conn.execute(
-                "SELECT messages_used, window_start FROM usage WHERE user_id = %s", (user_id,)
+                'SELECT messages_used, window_start FROM usage WHERE user_id = %s', (user_id,)
             ).fetchone()
             return False, used, window_start + WINDOW
 
@@ -156,7 +173,7 @@ class Store:
         """(messages_used, resets_at) for the free window, as the page shows it."""
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT messages_used, window_start FROM usage WHERE user_id = %s", (user_id,)
+                'SELECT messages_used, window_start FROM usage WHERE user_id = %s', (user_id,)
             ).fetchone()
         if row is None or row[1] <= now - WINDOW:
             return 0, None
@@ -167,15 +184,16 @@ class Store:
     def subscription_for(self, user_id):
         with self.connect() as conn:
             return conn.execute(
-                "SELECT stripe_customer_id, status FROM subscriptions WHERE user_id = %s", (user_id,)
+                'SELECT stripe_customer_id, status FROM subscriptions WHERE user_id = %s',
+                (user_id,),
             ).fetchone()
 
     def save_subscription(self, user_id, customer_id, subscription_id, status, period_end):
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id, status,
-                                           current_period_end)
+                INSERT INTO subscriptions (user_id, stripe_customer_id, stripe_subscription_id,
+                                           status, current_period_end)
                 VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (user_id) DO UPDATE SET
                     stripe_customer_id = EXCLUDED.stripe_customer_id,
